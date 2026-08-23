@@ -67,11 +67,22 @@ macro_rules! app {
                  every authenticated test below would be meaningless."
             );
         };
+        // One config read rather than four ad-hoc `env::var` calls, and a
+        // missing key then names itself. `Objects::new` opens no socket, so
+        // this needs the CLOUDFLARE_R2_* keys SET but reaches the bucket
+        // never -- none of these suites touches object storage.
+        let Ok(config) = anakmobil_runtime::platform::config::Config::from_env() else {
+            panic!(
+                "the CLOUDFLARE_R2_* keys are missing. Add the block from \
+                 .env.example to .env; `make be-test` loads it."
+            );
+        };
         http::router(AppState {
             pool,
             redis: redis.clone(),
             sessions: SessionStore::new(redis.clone()),
             limiter: RateLimiter::new(redis),
+            objects: anakmobil_runtime::adapter::objects::Objects::new(&config),
         })
     }};
 }
