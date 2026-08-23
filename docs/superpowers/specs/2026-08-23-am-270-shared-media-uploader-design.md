@@ -175,10 +175,23 @@ segment. If one is present the item fails with a clear reason and nothing is upl
 Concretely, because this function carries the acceptance criterion and a vague description of it is
 how it ends up checking the wrong bytes: walk the JPEG marker segments from `SOI` (`FFD8`), each
 carrying its own two-byte big-endian length, and stop at `SOS` (`FFDA`) — every metadata segment
-lives before the scan data, so there is nothing to find past it. Report EXIF when an `APP1`
-(`FFE1`) segment's payload begins `Exif\0\0`. `APP0`/JFIF is not EXIF and is not reported. Reading
-the first 64 KB is enough to reach `SOS` on any realistic file; a head that ends mid-walk is
-reported as *undecidable* and treated as a failure, never as "no EXIF found" — a truncated read
+lives before the scan data, so there is nothing to find past it.
+
+**Report on the segment, not on its signature.** `APP1` (`FFE1`) and `APP13` (`FFED`) are the
+containers that can carry coordinates, and the first of them carries two different formats: EXIF
+(payload begins `Exif\0\0`) and XMP (`http://ns.adobe.com/xap/1.0/\0`). **XMP can hold
+`exif:GPSLatitude`**, so a check that matched only the `Exif\0\0` signature would pass a file whose
+coordinates sit in the other one — the exact failure this function exists to prevent. Any `APP1` or
+`APP13` present at all is reported, whatever its payload says it is.
+
+`APP0`/JFIF is allowed: it carries density and a thumbnail, never a location, and a JPEG encoder
+emits it routinely. Everything else — `APP14`/Adobe colour transform included — is allowed for the
+same reason, and the rule is deliberately an allowlist of two *reported* markers rather than a
+denylist of everything else, so a re-encoder that emits an unfamiliar-but-harmless marker does not
+block every upload in the product.
+
+Reading the first 64 KB is enough to reach `SOS` on any realistic file. A head that ends mid-walk is
+reported as **undecidable** and treated as a failure, never as "no EXIF found" — a truncated read
 that answers "clean" is the one way this check could pass a file carrying coordinates.
 
 The invariant is deliberately **"no EXIF at all"** rather than "no GPS IFD". It is far simpler to
