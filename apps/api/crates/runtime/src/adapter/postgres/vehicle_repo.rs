@@ -91,6 +91,26 @@ impl Default for VehicleInput {
 /// list is exactly where an N+1 would hide, because it looks like a loop over
 /// results rather than a loop over queries.
 ///
+/// # Why `id!`, `position!`, and `cost_visibility!` carry a forced non-null
+///
+/// All three are `NOT NULL` on `vehicles`, and `v` is the FROM table, so no
+/// `LEFT JOIN` here can make them null. The `!` is not papering over a nullable
+/// column — it is overriding an inference that is not stable.
+///
+/// sqlx derives nullability by walking the `EXPLAIN` plan, and the plan depends
+/// on table statistics. Against a populated database the planner rewrites
+/// `vehicles LEFT JOIN vehicle_variants` into a `Hash Right Join` that probes
+/// from `vehicle_variants`, which puts `v` on the nullable side of the plan
+/// tree; sqlx then marks every column of `v` nullable and the macro fails with
+/// `Uuid: From<Option<Uuid>>`. Against the empty database `cargo sqlx prepare`
+/// builds, the planner has no reason to flip, so the committed `.sqlx` cache
+/// records these columns as non-null and offline builds pass.
+///
+/// So the same source compiled or failed depending on how much data the
+/// database happened to hold. The `!` states the fact the schema already
+/// guarantees and makes the result the same either way. Do not remove it
+/// because a build is currently green — that is the symptom, not the proof.
+///
 /// # Errors
 ///
 /// Returns [`sqlx::Error`] when the query fails.
@@ -102,15 +122,15 @@ pub async fn list_owned(
         Vehicle,
         r#"
         SELECT
-            v.id,
+            v.id AS "id!",
             v.variant_id,
             v.nickname,
             v.described_as,
             v.year,
             v.colour,
             v.mileage_km,
-            v.position,
-            v.cost_visibility AS "cost_visibility: Visibility",
+            v.position AS "position!",
+            v.cost_visibility AS "cost_visibility!: Visibility",
             CASE WHEN va.id IS NULL THEN NULL
                  ELSE b.name || ' ' || m.name || ' ' || va.name
             END AS catalog_name,
@@ -131,6 +151,10 @@ pub async fn list_owned(
 
 /// One car, if this person owns it.
 ///
+/// Carries the same forced non-null columns as [`list_owned`], for the reason
+/// documented there. This is the query that surfaced it: adding `v.id = $2`
+/// changes the plan's cost shape enough to trigger the join flip.
+///
 /// # Errors
 ///
 /// Returns [`sqlx::Error`] when the query fails.
@@ -143,15 +167,15 @@ pub async fn find_owned(
         Vehicle,
         r#"
         SELECT
-            v.id,
+            v.id AS "id!",
             v.variant_id,
             v.nickname,
             v.described_as,
             v.year,
             v.colour,
             v.mileage_km,
-            v.position,
-            v.cost_visibility AS "cost_visibility: Visibility",
+            v.position AS "position!",
+            v.cost_visibility AS "cost_visibility!: Visibility",
             CASE WHEN va.id IS NULL THEN NULL
                  ELSE b.name || ' ' || m.name || ' ' || va.name
             END AS catalog_name,
