@@ -188,6 +188,15 @@ convenience: the integration tests return early and report **passing** when
 full green board that executed nothing. Loading them here is what makes
 `make be-test` mean what it says.
 
+**Object storage has no local substitute.** There is no MinIO and no
+Docker container for it — `apps/api` talks to a real Cloudflare R2 bucket,
+the same one in development, CI, and production. `.env.example` carries
+the `CLOUDFLARE_R2_*` keys a fresh clone needs to fill in; without real
+values, everything still compiles and most of `make be-test` still passes,
+but the media suites that reach the bucket are `#[ignore]`d and only run
+with `cargo test -- --ignored`. See `apps/api/CLAUDE.md`'s "Object storage"
+section for what that gap does and does not cover.
+
 Individually:
 
 ```bash
