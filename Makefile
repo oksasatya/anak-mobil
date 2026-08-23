@@ -138,13 +138,26 @@ db-psql: ## Open a psql shell on the development database
 # awk rather than sed for the log prefix: BSD awk has fflush(), so lines
 # appear as they happen instead of in 4KB bursts.
 #
+# The worker is the API's second role, not a second program — `anakmobil web`
+# serves requests, `anakmobil worker` claims jobs from the Postgres queue. It
+# runs here because without it an upload reaches `processing` and stops: the
+# correct behaviour, and indistinguishable from a hang to whoever is testing
+# the media pipeline. It owns no port, so `-$worker` in the trap is the only
+# thing that stops it — the lsof sweep cannot see it.
+#
+# Both roles are `cargo run` against one target directory, so whichever starts
+# second blocks on cargo's build lock until the first has finished compiling.
+# Expect [worker] to print nothing for the first minute of a cold start. It is
+# waiting, not broken.
+#
 # Every comment here sits ABOVE the recipe on purpose. A `#` line inside a
 # recipe is handed to the shell, and one ending in a backslash continues
 # the comment onto the next line — silently swallowing the command that
 # follows it. That is not hypothetical; it is how the first version of this
 # target ran nothing at all while reporting success.
-dev: db-up ds-build ## Run every surface — API, landing, Metro, and the iOS app (m=none skips the app)
+dev: db-up ds-build ## Run every surface — API, worker, landing, Metro, and the iOS app (m=none skips the app)
 	@echo 'api      \033[36mhttp://localhost:8080\033[0m'
+	@echo 'worker   \033[36mjob queue + media pipeline\033[0m'
 	@echo 'landing  \033[36mhttp://localhost:4321\033[0m'
 	@echo 'metro    \033[36mhttp://localhost:8081\033[0m'
 	@if [ -n '$(DEV_OPEN)' ]; then echo 'app      \033[36miOS simulator\033[0m'; else echo 'app      \033[36mnot opened (m=none) — Metro only\033[0m'; fi
@@ -153,8 +166,9 @@ dev: db-up ds-build ## Run every surface — API, landing, Metro, and the iOS ap
 	@if [ -n '$(DEV_OPEN)' ] && [ ! -d $(MOBILE_DIR)/ios ]; then echo '\033[33mnote:\033[0m no iOS dev client yet — run `make mb-run-dev p=ios` once, then this opens it'; fi
 	@case '$(m)' in android|both) [ -d $(MOBILE_DIR)/android ] || echo '\033[33mnote:\033[0m no Android dev client yet — run `make mb-run-dev p=android` once, then this opens it';; esac
 	@set -m; \
-		trap 'kill -- -$$api -$$landing -$$mobile 2>/dev/null; for p in $$(lsof -ti tcp:8080 -ti tcp:4321 -ti tcp:8081 2>/dev/null); do kill $$p 2>/dev/null; done; wait 2>/dev/null' EXIT INT TERM; \
+		trap 'kill -- -$$api -$$worker -$$landing -$$mobile 2>/dev/null; for p in $$(lsof -ti tcp:8080 -ti tcp:4321 -ti tcp:8081 2>/dev/null); do kill $$p 2>/dev/null; done; wait 2>/dev/null' EXIT INT TERM; \
 		( cd $(API) && cargo run --quiet --bin anakmobil -- web 2>&1 | awk '{print "[api]     " $$0; fflush()}' ) & api=$$!; \
+		( cd $(API) && cargo run --quiet --bin anakmobil -- worker 2>&1 | awk '{print "[worker]  " $$0; fflush()}' ) & worker=$$!; \
 		( bun run --filter $(LANDING) dev 2>&1 | awk '{print "[landing] " $$0; fflush()}' ) & landing=$$!; \
 		( cd $(MOBILE_DIR) && bunx expo start --dev-client $(DEV_OPEN) 2>&1 | awk '{print "[mobile]  " $$0; fflush()}' ) & mobile=$$!; \
 		wait

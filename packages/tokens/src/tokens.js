@@ -330,12 +330,18 @@ export const edge = {
     // The overlay behind a sheet. Dark in BOTH themes: it darkens whatever is
     // behind the sheet, and what is behind it is content, not the theme.
     scrim: "rgba(0, 0, 0, 0.45)",
+    // `scrim` is tuned for the app's own ground, not an arbitrary photo — a
+    // bright region under 0.45 composites to ~#8C8C8C, where white text is
+    // 3.36:1 and fails AA. 0.60 composites to ~#666666, clearing 4.5:1 with
+    // margin against a fully white backdrop, the worst case a photo can be.
+    textScrim: "rgba(0, 0, 0, 0.60)",
   },
   dark: {
     highlight: "rgba(255, 255, 255, 0.14)",
     insetShadow: "inset 0 -8px 12px -8px rgba(0, 0, 0, 0.45)",
     borderWidth: 1,
     scrim: "rgba(0, 0, 0, 0.45)",
+    textScrim: "rgba(0, 0, 0, 0.60)",
   },
 };
 

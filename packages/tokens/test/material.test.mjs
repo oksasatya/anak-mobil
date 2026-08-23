@@ -2,7 +2,16 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { composite, contrastRatio } from "../src/derive.js";
-import { dark, ground, light, material, onAccent, semanticText } from "../src/tokens.js";
+import {
+  dark,
+  edge,
+  ground,
+  light,
+  material,
+  onAccent,
+  onGraphite,
+  semanticText,
+} from "../src/tokens.js";
 
 const THEMES = { light, dark };
 
@@ -118,6 +127,20 @@ test("semantic text colours also clear AA on the subtle surface", () => {
 test("the accent label clears AA on the accent fill", () => {
   // White on #ED491C is 3.77 and fails; graphite-950 is why onAccent exists.
   assert.ok(contrastRatio(onAccent, "#ED491C") >= 4.5);
+});
+
+test("edge.textScrim holds white text against the brightest backdrop a photo can be", () => {
+  // A photo, unlike a themed surface, can be arbitrarily bright — the worst
+  // case is a fully white pixel underneath, not either theme's own ground.
+  for (const [themeName, tokens] of Object.entries(edge)) {
+    const alpha = Number(/[\d.]+(?=\))/.exec(tokens.textScrim)[0]);
+    const worst = composite("#000000", alpha, "#FFFFFF");
+    const ratio = contrastRatio(onGraphite, worst);
+    assert.ok(
+      ratio >= 4.5,
+      `${themeName} onGraphite on textScrim over white = ${ratio.toFixed(2)}`,
+    );
+  }
 });
 
 test("tertiary text clears AA on every solid surface of its own theme", () => {

@@ -118,6 +118,8 @@ export interface EdgeTokens {
   readonly insetShadow: string;
   readonly borderWidth: number;
   readonly scrim: string;
+  /** Same role as `scrim`, opaque enough to hold text over an arbitrary photo. */
+  readonly textScrim: string;
 }
 
 export interface GroundStop {

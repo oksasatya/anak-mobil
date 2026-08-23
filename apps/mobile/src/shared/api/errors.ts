@@ -24,11 +24,43 @@ export interface ApiError {
   /** Seconds, for `kind: "rateLimited"`. */
   retryAfterSeconds?: number;
   /**
+   * The server's wire error code (`ErrorCode::as_str()` in
+   * `apps/api/crates/runtime/src/shared/i18n.rs:89-166`), for
+   * `kind: "rateLimited"` only. The presign limiter's refusal and a full
+   * media quota both answer 429 and share one `kind` — this is the only thing
+   * that tells "retry me" apart from "retrying this can never work". See
+   * {@link MEDIA_QUOTA_CODE} and {@link TOO_MANY_REQUESTS_CODE}.
+   */
+  code?: string;
+  /**
    * The server's request id, for a log line or a support thread.
    * NEVER rendered to a person.
    */
   requestId?: string;
 }
+
+/**
+ * The two codes `ApiError.code` carries when `kind === "rateLimited"`, from
+ * `ErrorCode::as_str()` in `apps/api/crates/runtime/src/shared/i18n.rs:89-166`.
+ * The presign limiter's refusal and a full media quota both answer 429 under
+ * this one `kind` — only `MEDIA_QUOTA_CODE` means retrying can never work.
+ *
+ * Named rather than compared as literals: the wire form uses a dot for the
+ * namespaced code and an underscore for the flat one, and mixing that up once
+ * already made a full quota retry forever instead of stopping (`media_quota`
+ * where the wire sends `media.quota`).
+ */
+export const TOO_MANY_REQUESTS_CODE = "too_many_requests";
+/**
+ * The one of the two that anything branches on. `handleRunFailure` in
+ * `features/media/useMediaUpload.ts` maps it to `resumeAt: null`, because a
+ * full quota is the 429 that retrying can never clear.
+ *
+ * `TOO_MANY_REQUESTS_CODE` above is contract documentation, deliberately
+ * unreferenced — nothing branches on the presign limiter's own code today.
+ * Keep it named for the day something does.
+ */
+export const MEDIA_QUOTA_CODE = "media.quota";
 
 /** The envelope every endpoint answers in. Transport, not payload. */
 export interface Envelope {
@@ -121,6 +153,7 @@ export function toApiError(status: number, body: unknown): ApiError {
       kind: "rateLimited",
       message: error?.message ?? RATE_LIMITED,
       retryAfterSeconds: retryAfter(error?.details),
+      code: error?.code,
       requestId,
     };
   }
