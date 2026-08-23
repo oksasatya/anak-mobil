@@ -111,15 +111,29 @@ A new feature module, peer to `features/garage` and `features/home`:
 
 ```
 apps/mobile/src/features/media/
-  types.ts             wire types, mirroring adapter/http/media.rs
-  api.ts               reserve / complete / view, through apiRequest
-  exif.ts              PURE: hasExifSegment(bytes)                      [tested]
-  prepare.ts           PURE: target dimensions and quality              [tested]
-  upload.ts            the single PUT to R2 — progress, cancel
-  useMediaUpload.ts    the state machine
+  types.ts             wire types, mirroring adapter/http/media.rs      type-only
+  policy.ts            PURE: resize, quality, presign expiry, backoff   [tested]
+  exif.ts              PURE: scanJpegHead(head)                         [tested]
+  machine.ts           PURE: UploadItem, UploadEvent, reduce            [tested]
+  api.ts               reserve / complete / view / discard
+  prepare.ts           picker + manipulator + the EXIF gate             native
+  upload.ts            the single PUT to R2 — progress, cancel          native
+  useMediaUpload.ts    wires effects onto the machine
   AmPhotoTile.tsx      preview, progress, retry, remove
   AmPhotoPicker.tsx    the "tambah" affordance → sheet Kamera / Galeri
 ```
+
+**Pure and native never share a file, and that is a hard constraint rather than tidiness.** `bun
+test` cannot load a module that reaches a native one — `@/shared` alone pulls `expo-secure-store`
+and `react-native-mmkv` through `client.ts`, and `test/session.test.ts` fakes mmkv with
+`mock.module`, which replaces the specifier for the whole process. So every rule worth asserting is
+pushed down into `policy.ts`, `exif.ts`, and `machine.ts`, which import nothing but types, and the
+hook above them is left holding only wiring. `features/onboarding/cascade.ts` exists for the same
+reason; its test header records what happened when a first version ignored this.
+
+Splitting the transitions into `machine.ts` as a pure reducer is what makes AM-297's *"coba lagi
+tanpa memilih ulang"* testable at all: a retry that resumed from the wrong step, or reset the item
+and quietly made the person pick the photo again, would pass every visual check.
 
 **A hook plus small primitives, not one monolithic component.** AM-297's definition of done is that
 five features *"memakai komponen yang sama dan berperilaku identik"* — identical *behaviour*, which
