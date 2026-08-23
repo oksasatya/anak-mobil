@@ -60,9 +60,47 @@ test("registerSchema accepts a password exactly MIN_PASSWORD characters", () => 
     email: "budi@example.com",
     username: "budi123",
     password: "a".repeat(MIN_PASSWORD),
+    passwordConfirm: "a".repeat(MIN_PASSWORD),
     consent: true,
   });
   expect(result.success).toBe(true);
+});
+
+// The confirmation field exists only on the client — the server never receives
+// it, the same way `consent` never does. So the schema is where the rule has to
+// live, otherwise nothing tests it.
+const CONFIRM_BASE = {
+  email: "budi@example.com",
+  username: "budi123",
+  password: "a".repeat(MIN_PASSWORD),
+  consent: true,
+} as const;
+
+test("registerSchema rejects a confirmation that does not match the password", () => {
+  const result = registerSchema.safeParse({
+    ...CONFIRM_BASE,
+    passwordConfirm: `${CONFIRM_BASE.password}x`,
+  });
+  if (result.success) throw new Error("expected failure");
+
+  // Keyed under the confirmation field, not under `password`: the person typed
+  // the password they meant, and the message belongs where the correction goes.
+  expect(fieldErrorsOf(result.error).passwordConfirm).toBeDefined();
+  expect(fieldErrorsOf(result.error).password).toBeUndefined();
+});
+
+test("registerSchema rejects an empty confirmation", () => {
+  expect(registerSchema.safeParse({ ...CONFIRM_BASE, passwordConfirm: "" }).success).toBe(false);
+});
+
+test("registerSchema rejects a missing confirmation outright", () => {
+  expect(registerSchema.safeParse(CONFIRM_BASE).success).toBe(false);
+});
+
+test("registerSchema accepts a matching confirmation", () => {
+  expect(
+    registerSchema.safeParse({ ...CONFIRM_BASE, passwordConfirm: CONFIRM_BASE.password }).success,
+  ).toBe(true);
 });
 
 test("loginSchema requires a non-empty password with no length floor of its own", () => {
@@ -80,7 +118,15 @@ test("fieldErrorsOf flattens a multi-field registerSchema failure", () => {
   if (result.success) throw new Error("expected failure");
 
   const errors = fieldErrorsOf(result.error);
-  expect(Object.keys(errors).sort()).toEqual(["consent", "email", "password", "username"]);
+  // `passwordConfirm` joins the list because the fixture omits it entirely —
+  // an empty form now reports five fields, not four.
+  expect(Object.keys(errors).sort()).toEqual([
+    "consent",
+    "email",
+    "password",
+    "passwordConfirm",
+    "username",
+  ]);
 
   // The dedup assertion lives HERE because this is the only fixture that
   // actually produces two issues on one path: "no" fails `.min(3)` AND the
@@ -95,7 +141,12 @@ test("the username mirror canonicalises before validating, exactly as the server
   // `username.rs` does `raw.trim().to_ascii_lowercase()` and only THEN
   // validates, so a client that validated the raw string rejected names the
   // server accepts. Pasting from a password manager is the ordinary route in.
-  const base = { email: "budi@example.com", password: "a".repeat(MIN_PASSWORD), consent: true };
+  const base = {
+    email: "budi@example.com",
+    password: "a".repeat(MIN_PASSWORD),
+    passwordConfirm: "a".repeat(MIN_PASSWORD),
+    consent: true,
+  };
 
   const upper = registerSchema.safeParse({ ...base, username: "Oksa" });
   expect(upper.success).toBe(true);

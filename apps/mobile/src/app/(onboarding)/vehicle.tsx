@@ -1,14 +1,14 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "expo-router";
-import { useEffect } from "react";
+import { useEffect, type ReactNode } from "react";
 import { ScrollView, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AmButton, AmSelect } from "@/components/input";
-import { AmEmptyState, AmErrorState, AmSkeleton, useToast } from "@/components/state";
+import { AmErrorState, AmSkeleton, useToast } from "@/components/state";
 import { FormNotice } from "@/features/auth/FormNotice";
-import { WizardProgress } from "@/features/onboarding/WizardProgress";
-import { WIZARD_STEPS, canAdvance, useDraft } from "@/features/onboarding/draft";
+import { canSave } from "@/features/onboarding/cascade";
+import { useDraft } from "@/features/onboarding/draft";
 import { vehiclesQueryKey } from "@/features/garage/queries";
 import { VehiclePhotoPlaceholder } from "@/features/vehicle/VehiclePhotoPlaceholder";
 import {
@@ -25,7 +25,28 @@ import { describedAsFrom, useCreateVehicle } from "@/features/vehicle/createVehi
 import { refreshMe, setActiveVehicleId, useSession } from "@/shared";
 import { useTheme } from "@/theme";
 
-export default function VehicleWizard() {
+/**
+ * One screen, one form — not six steps.
+ *
+ * It was a six-step wizard (brand, model, generation, year, variant, photo)
+ * with a progress bar and a back button. Collapsed to a single screen on the
+ * owner's decision, 2026-08-23: five of those steps were one question asked in
+ * five instalments, and the navigation between them was the whole cost.
+ *
+ * AM-113 is `Done` and its AC1 is titled "Enam langkah", so this screen no
+ * longer matches the story that specified it. That is recorded rather than
+ * hidden — the story needs its own follow-up, not a quiet edit.
+ *
+ * What survives from AM-113 unchanged, because none of it was about the step
+ * count: the cascade narrows each row to its parent (AC2), the variant may be
+ * skipped (AC3), the draft outlives a force-close (AC4), and a saved vehicle
+ * becomes the active one and routes to aha or the garage (AC5).
+ *
+ * "Go back without losing input" (AC1's second clause) is not implemented here
+ * because it has nothing left to mean: every row is on screen, and changing one
+ * is a tap on it rather than a journey.
+ */
+export default function VehicleForm() {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const router = useRouter();
@@ -38,8 +59,8 @@ export default function VehicleWizard() {
 
   const userId = user?.id ?? null;
   // Keyed on the id alone. Depending on the whole draft object would re-run
-  // this on every keystroke and every step change, because zustand hands back
-  // a new object each time state moves.
+  // this on every choice, because zustand hands back a new object each time
+  // state moves.
   useEffect(() => {
     if (userId !== null) adoptUser(userId);
   }, [userId, adoptUser]);
@@ -48,21 +69,6 @@ export default function VehicleWizard() {
   const models = useModels(draft.brand?.id ?? null);
   const generations = useGenerations(draft.model?.id ?? null);
   const variants = useVariants(draft.generation?.id ?? null);
-
-  const index = WIZARD_STEPS.indexOf(draft.step);
-  const isLast = index === WIZARD_STEPS.length - 1;
-
-  // AM-113 AC1: backwards is always allowed and clears nothing. The cascade
-  // in the store fires on a CHANGED value, not on revisiting a step.
-  const back = () => {
-    const previous = WIZARD_STEPS[index - 1];
-    if (previous) draft.goTo(previous);
-  };
-
-  const forward = () => {
-    const next = WIZARD_STEPS[index + 1];
-    if (next) draft.goTo(next);
-  };
 
   const save = () => {
     const brand = draft.brand;
@@ -89,7 +95,7 @@ export default function VehicleWizard() {
           // `Me.hasVehicles`, which lives in the session store rather than the
           // query cache — `refreshMe()` is the only thing that rewrites it,
           // and navigating before it resolves sends the person straight back
-          // into the wizard they just finished.
+          // into the form they just finished.
           await refreshMe();
           await queryClient.invalidateQueries({ queryKey: vehiclesQueryKey });
 
@@ -106,208 +112,13 @@ export default function VehicleWizard() {
             router.replace("/(app)/garage");
           }
 
-          // After the navigation, not before: clearing first drops the wizard
-          // back to step one for the frame between the reset and the route
-          // change, which reads as the whole thing being thrown away.
+          // After the navigation, not before: clearing first empties every row
+          // for the frame between the reset and the route change, which reads
+          // as the whole thing being thrown away.
           draft.clear();
         },
       },
     );
-  };
-
-  // Rendered in place of the picker while a level is loading, has failed, or
-  // has come back empty. An empty catalog level is a real state on a fresh
-  // database (`make db-drop` without `make db-seed`), not a fault.
-  const stepBody = () => {
-    switch (draft.step) {
-      case "brand":
-        if (brands.isPending) return <Skeletons />;
-        if (brands.isError)
-          return (
-            <AmErrorState
-              title="Katalog gagal dimuat"
-              body={brands.error.message}
-              onRetry={() => void brands.refetch()}
-            />
-          );
-        if (brands.data.length === 0)
-          return (
-            <AmEmptyState
-              title="Katalog masih kosong"
-              body="Belum ada merek yang bisa dipilih. Coba muat ulang sebentar lagi."
-              actionLabel="Muat ulang"
-              onAction={() => void brands.refetch()}
-            />
-          );
-        return (
-          <AmSelect
-            label="Merek"
-            value={draft.brand?.id ?? null}
-            options={toOptions(brands.data)}
-            placeholder="Pilih merek"
-            onChange={(id) => {
-              const picked = brands.data.find((entry) => entry.id === id);
-              if (picked) draft.setBrand({ id: picked.id, name: picked.name });
-            }}
-          />
-        );
-
-      case "model":
-        if (models.isPending) return <Skeletons />;
-        if (models.isError)
-          return (
-            <AmErrorState
-              title="Model gagal dimuat"
-              body={models.error.message}
-              onRetry={() => void models.refetch()}
-            />
-          );
-        if (models.data.length === 0)
-          return (
-            <AmEmptyState
-              title="Belum ada model untuk merek ini"
-              body="Katalog belum mencatat model apa pun di bawah merek ini."
-              actionLabel="Pilih merek lain"
-              onAction={back}
-            />
-          );
-        return (
-          <AmSelect
-            label="Model"
-            value={draft.model?.id ?? null}
-            options={toOptions(models.data)}
-            placeholder="Pilih model"
-            onChange={(id) => {
-              const picked = models.data.find((entry) => entry.id === id);
-              if (picked) draft.setModel({ id: picked.id, name: picked.name });
-            }}
-          />
-        );
-
-      case "generation":
-        if (generations.isPending) return <Skeletons />;
-        if (generations.isError)
-          return (
-            <AmErrorState
-              title="Generasi gagal dimuat"
-              body={generations.error.message}
-              onRetry={() => void generations.refetch()}
-            />
-          );
-        if (generations.data.length === 0)
-          return (
-            <AmEmptyState
-              title="Belum ada generasi untuk model ini"
-              body="Katalog belum mencatat generasi apa pun di bawah model ini."
-              actionLabel="Pilih model lain"
-              onAction={back}
-            />
-          );
-        return (
-          <AmSelect
-            label="Generasi"
-            value={draft.generation?.id ?? null}
-            options={generationOptions(generations.data)}
-            placeholder="Pilih generasi"
-            onChange={(id) => {
-              const picked = generations.data.find((entry) => entry.id === id);
-              if (picked)
-                draft.setGeneration({
-                  id: picked.id,
-                  name: picked.name,
-                  yearStart: picked.year_start,
-                  yearEnd: picked.year_end,
-                  years: picked.years,
-                });
-            }}
-          />
-        );
-
-      case "year": {
-        // AM-113 AC2: the range comes from the chosen generation, and the
-        // server supplies it — year_start with year_end, where null means the
-        // generation is still in production.
-        const generation = draft.generation;
-        if (!generation) return null;
-        return (
-          <AmSelect
-            label={`Tahun (${generation.years})`}
-            value={draft.year === null ? null : String(draft.year)}
-            options={yearOptions({
-              id: generation.id,
-              name: generation.name,
-              year_start: generation.yearStart,
-              year_end: generation.yearEnd,
-              years: generation.years,
-            })}
-            placeholder="Pilih tahun"
-            onChange={(value) => draft.setYear(Number(value))}
-          />
-        );
-      }
-
-      case "variant":
-        if (variants.isPending) return <Skeletons />;
-        if (variants.isError)
-          return (
-            <AmErrorState
-              title="Varian gagal dimuat"
-              body={variants.error.message}
-              onRetry={() => void variants.refetch()}
-            />
-          );
-        if (variants.data.length === 0)
-          return (
-            <AmEmptyState
-              title="Belum ada varian untuk generasi ini"
-              body="Kamu tetap bisa lanjut. Varian menentukan kode mesin dan transmisi, dan itu bisa dilengkapi nanti."
-              actionLabel="Lanjut tanpa varian"
-              onAction={() => {
-                draft.skipVariant();
-                forward();
-              }}
-            />
-          );
-        return (
-          <View style={{ gap: theme.space[3] }}>
-            <AmSelect
-              label="Varian"
-              value={draft.variant?.id ?? null}
-              options={variantOptions(variants.data)}
-              placeholder="Pilih varian"
-              onChange={(id) => {
-                const picked = variants.data.find((entry) => entry.id === id);
-                if (picked) draft.setVariant({ id: picked.id, name: picked.name });
-              }}
-            />
-            {/*
-              AM-113 AC3. This skips the VARIANT, which is what carries the
-              engine code and transmission — it is not a skip of the wizard.
-              Filling it in later is the vehicle page, which is AM-116; the
-              server already accepts it through PUT /vehicles/{id}.
-            */}
-            <AmButton
-              label="Saya tidak tahu varian mobil saya"
-              variant="ghost"
-              onPress={() => {
-                draft.skipVariant();
-                forward();
-              }}
-            />
-          </View>
-        );
-
-      case "photo":
-        return (
-          <View style={{ gap: theme.space[3] }}>
-            <VehiclePhotoPlaceholder />
-            <Text style={[theme.type.body, { color: theme.color.textSecondary }]}>
-              Unggah foto belum tersedia. Mobil kamu akan tampil dengan gambar netral ini sampai
-              fiturnya siap.
-            </Text>
-          </View>
-        );
-    }
   };
 
   return (
@@ -321,17 +132,166 @@ export default function VehicleWizard() {
       }}
       keyboardShouldPersistTaps="handled"
     >
-      <View style={{ gap: theme.space[3] }}>
+      <View style={{ gap: theme.space[2] }}>
         <Text
           accessibilityRole="header"
           style={[theme.type.h1, { color: theme.color.textPrimary }]}
         >
           Mobil kamu apa?
         </Text>
-        <WizardProgress step={draft.step} />
+        <Text style={[theme.type.body, { color: theme.color.textSecondary }]}>
+          Pilih dari daftar, biar mobil kamu dikenali sama seperti mobil sejenis.
+        </Text>
       </View>
 
-      {stepBody()}
+      <View style={{ gap: theme.space[4] }}>
+        {/*
+          Every row is rendered from the start, including the ones still locked.
+          A form that grows a row at a time hides how much is left, which is the
+          uncertainty the six steps were already charging for.
+        */}
+        <CatalogRow
+          label="Merek"
+          query={brands}
+          emptyBody="Belum ada merek yang bisa dipilih. Coba muat ulang sebentar lagi."
+        >
+          <AmSelect
+            label="Merek"
+            value={draft.brand?.id ?? null}
+            options={toOptions(brands.data ?? [])}
+            placeholder="Pilih merek"
+            onChange={(id) => {
+              const picked = brands.data?.find((entry) => entry.id === id);
+              if (picked) draft.setBrand({ id: picked.id, name: picked.name });
+            }}
+          />
+        </CatalogRow>
+
+        <CatalogRow
+          label="Model"
+          query={models}
+          lockedBy={draft.brand === null ? "Pilih merek dulu" : null}
+          emptyBody="Katalog belum mencatat model apa pun di bawah merek ini. Ganti merek di atas."
+        >
+          <AmSelect
+            label="Model"
+            value={draft.model?.id ?? null}
+            options={toOptions(models.data ?? [])}
+            placeholder="Pilih model"
+            onChange={(id) => {
+              const picked = models.data?.find((entry) => entry.id === id);
+              if (picked) draft.setModel({ id: picked.id, name: picked.name });
+            }}
+          />
+        </CatalogRow>
+
+        <CatalogRow
+          label="Generasi"
+          query={generations}
+          lockedBy={draft.model === null ? "Pilih model dulu" : null}
+          emptyBody="Katalog belum mencatat generasi apa pun di bawah model ini. Ganti model di atas."
+        >
+          <AmSelect
+            label="Generasi"
+            value={draft.generation?.id ?? null}
+            options={generationOptions(generations.data ?? [])}
+            placeholder="Pilih generasi"
+            onChange={(id) => {
+              const picked = generations.data?.find((entry) => entry.id === id);
+              if (picked)
+                draft.setGeneration({
+                  id: picked.id,
+                  name: picked.name,
+                  yearStart: picked.year_start,
+                  yearEnd: picked.year_end,
+                  years: picked.years,
+                });
+            }}
+          />
+        </CatalogRow>
+
+        {/*
+          AM-113 AC2: the range comes from the chosen generation, and the server
+          supplies it — year_start with year_end, where null means the
+          generation is still in production. No query of its own, so no loading
+          or error state either.
+        */}
+        {draft.generation === null ? (
+          <LockedRow label="Tahun" reason="Pilih generasi dulu" />
+        ) : (
+          <AmSelect
+            label={`Tahun (${draft.generation.years})`}
+            value={draft.year === null ? null : String(draft.year)}
+            options={yearOptions({
+              id: draft.generation.id,
+              name: draft.generation.name,
+              year_start: draft.generation.yearStart,
+              year_end: draft.generation.yearEnd,
+              years: draft.generation.years,
+            })}
+            placeholder="Pilih tahun"
+            onChange={(value) => draft.setYear(Number(value))}
+          />
+        )}
+
+        <View style={{ gap: theme.space[2] }}>
+          <CatalogRow
+            label="Varian"
+            query={variants}
+            lockedBy={draft.generation === null ? "Pilih generasi dulu" : null}
+            emptyBody="Katalog belum mencatat varian untuk generasi ini. Lewati saja — varian bisa dilengkapi nanti."
+          >
+            <AmSelect
+              label="Varian"
+              value={draft.variant?.id ?? null}
+              options={variantOptions(variants.data ?? [])}
+              placeholder="Pilih varian"
+              onChange={(id) => {
+                const picked = variants.data?.find((entry) => entry.id === id);
+                if (picked) draft.setVariant({ id: picked.id, name: picked.name });
+              }}
+            />
+          </CatalogRow>
+          {/*
+            AM-113 AC3. This skips the VARIANT, which is what carries the engine
+            code and transmission — never a skip of the form itself. Filling it
+            in later is the vehicle page (AM-116); the server already accepts it
+            through PUT /vehicles/{id}.
+
+            Shown only once the generation is chosen, because before that there
+            is nothing to be unsure about yet — and it reads as already skipped
+            when `variantSkipped` is set, so the state is visible rather than
+            silent.
+          */}
+          {draft.generation !== null ? (
+            <AmButton
+              label={
+                draft.variantSkipped
+                  ? "Varian dilewati — pilih kalau kamu tahu"
+                  : "Saya tidak tahu varian mobil saya"
+              }
+              variant="ghost"
+              onPress={() => draft.skipVariant()}
+            />
+          ) : null}
+        </View>
+
+        <View style={{ gap: theme.space[2] }}>
+          <Text style={[theme.type.label, { color: theme.color.textSecondary }]}>Foto</Text>
+          <VehiclePhotoPlaceholder />
+          {/*
+            AM-359 shipped the media pipeline, so the bytes now have somewhere
+            to go — but a VEHICLE photo has no column to hold one (`build_photos`
+            links media to builds, not to vehicles), and `POST /vehicles` takes
+            no media id. So the blocker moved rather than lifted, and the copy
+            says the honest half.
+          */}
+          <Text style={[theme.type.caption, { color: theme.color.textTertiary }]}>
+            Unggah foto belum tersedia. Mobil kamu tampil dengan gambar netral ini sampai fiturnya
+            siap.
+          </Text>
+        </View>
+      </View>
 
       <View style={{ marginTop: "auto", gap: theme.space[3] }}>
         {create.error ? <FormNotice tone="danger" message={create.error.message} /> : null}
@@ -342,20 +302,92 @@ export default function VehicleWizard() {
           simply offers no way out, and adds no second guard of its own.
         */}
         <AmButton
-          label={isLast ? "Simpan mobil saya" : "Lanjut"}
+          label="Simpan mobil saya"
           variant="accent"
           size="lg"
-          disabled={!canAdvance(draft, draft.step)}
+          disabled={!canSave(draft)}
           loading={create.isPending}
-          onPress={isLast ? save : forward}
+          onPress={save}
         />
-        {index > 0 ? <AmButton label="Kembali" variant="ghost" onPress={back} /> : null}
       </View>
     </ScrollView>
   );
 }
 
-function Skeletons() {
+/** The shape of a catalog query, narrowed to what a row actually reads. */
+interface RowQuery {
+  readonly isPending: boolean;
+  readonly isError: boolean;
+  readonly error: { readonly message: string } | null;
+  readonly data: readonly unknown[] | undefined;
+  refetch(): unknown;
+}
+
+interface CatalogRowProps {
+  readonly label: string;
+  readonly query: RowQuery;
+  /** Non-null when the parent choice is missing; its text says which one. */
+  readonly lockedBy?: string | null;
+  readonly emptyBody: string;
+  readonly children: ReactNode;
+}
+
+/**
+ * One row of the cascade, with its four states in one place.
+ *
+ * The wizard could give each level a whole screen for loading, failing, and
+ * coming back empty. One screen cannot, so the states shrink to the row: a
+ * disabled select while its parent is unchosen, a skeleton while loading, a
+ * compact retry on failure, a note when the level is genuinely empty.
+ *
+ * An empty level is a real state on a fresh database (`make db-drop` without
+ * `make db-seed`), not a fault — which is why it reads as information rather
+ * than as an error.
+ */
+function CatalogRow({ label, query, lockedBy = null, emptyBody, children }: CatalogRowProps) {
+  const theme = useTheme();
+
+  if (lockedBy !== null) return <LockedRow label={label} reason={lockedBy} />;
+  if (query.isPending) return <RowSkeleton />;
+  if (query.isError)
+    return (
+      <AmErrorState
+        title={`${label} gagal dimuat`}
+        body={query.error?.message ?? "Coba lagi."}
+        onRetry={() => void query.refetch()}
+      />
+    );
+  if ((query.data?.length ?? 0) === 0)
+    return (
+      <View style={{ gap: theme.space[2] }}>
+        <Text style={[theme.type.label, { color: theme.color.textSecondary }]}>{label}</Text>
+        <Text style={[theme.type.caption, { color: theme.color.textTertiary }]}>{emptyBody}</Text>
+      </View>
+    );
+  return <>{children}</>;
+}
+
+/**
+ * A row whose parent has not been chosen yet.
+ *
+ * A disabled `AmSelect` rather than a hidden row: the field keeps its place, so
+ * the form's full length is visible from the first frame, and the placeholder
+ * says what unlocks it instead of leaving a dead control to be poked at.
+ */
+function LockedRow({ label, reason }: { readonly label: string; readonly reason: string }) {
+  return (
+    <AmSelect
+      label={label}
+      value={null}
+      options={[]}
+      placeholder={reason}
+      disabled
+      onChange={() => undefined}
+    />
+  );
+}
+
+function RowSkeleton() {
   const theme = useTheme();
   return (
     <View style={{ gap: theme.space[2] }}>

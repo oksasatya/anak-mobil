@@ -37,6 +37,7 @@ export default function Register() {
   const [email, setEmail] = useState("");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [passwordConfirm, setPasswordConfirm] = useState("");
   const [consent, setConsent] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState<string | null>(null);
@@ -86,8 +87,8 @@ export default function Register() {
   const availability = useUsernameAvailability(canonicalUsername, shapeOk);
 
   const values = useMemo(
-    () => ({ email: email.trim(), username, password, consent }),
-    [email, username, password, consent],
+    () => ({ email: email.trim(), username, password, passwordConfirm, consent }),
+    [email, username, password, passwordConfirm, consent],
   );
   const parsed = registerSchema.safeParse(values);
 
@@ -138,7 +139,10 @@ export default function Register() {
       return;
     }
     setErrors({});
-    const { consent: _agreed, ...input } = parsed.data;
+    // Both dropped for the same reason: they are client-side gates, and
+    // POST /auth/register has no field for either. Sending the confirmation
+    // would also put the password on the wire twice for no gain.
+    const { consent: _agreed, passwordConfirm: _confirmed, ...input } = parsed.data;
     register.mutate(input, {
       onError: (error) => {
         // AM-50 AC3 / AM-59: an email collision gets the "masuk dengan email
@@ -266,6 +270,30 @@ export default function Register() {
             />
             <PasswordStrength password={password} />
           </View>
+
+          {/*
+            Below the strength meter, not above it: the meter belongs to the
+            password it is measuring, and putting a second field between them
+            reads as if it were measuring the confirmation.
+
+            `textContentType="newPassword"` on both, so iOS offers the same
+            generated password to each and its autofill does not treat the
+            second field as a login it should look up.
+          */}
+          <AmTextField
+            label="Ulangi kata sandi"
+            value={passwordConfirm}
+            onChangeText={(value) => {
+              setPasswordConfirm(value);
+              clearError("passwordConfirm");
+            }}
+            error={errors.passwordConfirm}
+            secureTextEntry
+            autoCapitalize="none"
+            autoCorrect={false}
+            autoComplete="new-password"
+            textContentType="newPassword"
+          />
 
           <ConsentCheckbox checked={consent} onChange={setConsent} label={CONSENT_LABEL} />
 
