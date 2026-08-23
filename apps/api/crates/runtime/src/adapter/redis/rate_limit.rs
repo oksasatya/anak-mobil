@@ -68,6 +68,14 @@ pub const PER_IP_LOOKUP: u32 = 60;
 /// mistake ledger 84 named and this constant does not repeat.
 pub const PER_IP_REGISTER: u32 = 20;
 
+/// Upload URLs a person may mint per window.
+///
+/// Well above somebody adding a set of photos to a build in one sitting, and a bound on
+/// minting capabilities in a loop. Each one is a signature computation and a database
+/// insert, and each leaves a `pending` row that occupies the account's quota until it
+/// expires.
+pub const PRESIGN_PER_USER: u32 = 60;
+
 /// Increment, set the expiry, and report how long the window has left.
 ///
 /// `INCR` followed by a separate `EXPIRE` leaves a window in which the process
@@ -233,6 +241,24 @@ impl RateLimiter {
     pub async fn allow_register(&self, ip: &str) -> Result<bool, redis::RedisError> {
         Ok(self
             .allow(&format!("rl:register:ip:{ip}"), PER_IP_REGISTER)
+            .await?
+            .allowed)
+    }
+
+    /// Count an upload URL against the person asking for it.
+    ///
+    /// Keyed on the account, not the address, and that is the opposite choice from
+    /// [`Self::allow_register`] for the reason that constant's own comment gives:
+    /// Indonesian mobile carriers run heavy CGNAT, so an address is shared by unrelated
+    /// people. Here there IS an authenticated account to key on, so there is no reason to
+    /// use the worse key.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`redis::RedisError`] when the store is unreachable.
+    pub async fn allow_presign(&self, user_id: uuid::Uuid) -> Result<bool, redis::RedisError> {
+        Ok(self
+            .allow(&format!("rl:presign:user:{user_id}"), PRESIGN_PER_USER)
             .await?
             .allowed)
     }

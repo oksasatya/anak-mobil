@@ -112,6 +112,13 @@ pub enum ErrorCode {
     /// seconds and false of an allowance that refills over twenty-four hours —
     /// somebody told to wait a moment retries into the same wall for hours.
     PartsDailyLimit,
+    /// This account's media allowance is spent.
+    ///
+    /// Namespaced and separate from [`Self::TooManyRequests`] for the same reason
+    /// [`Self::PartsDailyLimit`] is: the remedy is different. A rate limit says wait; a
+    /// full quota says delete something, and telling somebody to wait for storage that
+    /// never frees itself sends them back into the same wall forever.
+    MediaQuota,
     Internal,
     ServiceUnavailable,
 }
@@ -125,7 +132,7 @@ pub enum ErrorCode {
 /// catch a forgotten variant had itself forgotten one. One list, iterated by
 /// all three, so a new variant left out of a test fails loudly instead of
 /// silently going uncovered a second or third time.
-pub const ALL: [ErrorCode; 10] = [
+pub const ALL: [ErrorCode; 11] = [
     ErrorCode::NotFound,
     ErrorCode::ValidationFailed,
     ErrorCode::Unauthorized,
@@ -134,6 +141,7 @@ pub const ALL: [ErrorCode; 10] = [
     ErrorCode::Conflict,
     ErrorCode::TooManyRequests,
     ErrorCode::PartsDailyLimit,
+    ErrorCode::MediaQuota,
     ErrorCode::Internal,
     ErrorCode::ServiceUnavailable,
 ];
@@ -151,6 +159,7 @@ impl ErrorCode {
             Self::Conflict => "conflict",
             Self::TooManyRequests => "too_many_requests",
             Self::PartsDailyLimit => "parts.daily_limit",
+            Self::MediaQuota => "media.quota",
             Self::Internal => "internal_error",
             Self::ServiceUnavailable => "service_unavailable",
         }
@@ -190,6 +199,13 @@ impl ErrorCode {
             }
             (Self::TooManyRequests, Lang::Id) => "Terlalu banyak permintaan. Tunggu sebentar.",
             (Self::TooManyRequests, Lang::English) => "Too many requests. Wait a moment.",
+
+            (Self::MediaQuota, Lang::Id) => {
+                "Penyimpanan foto kamu sudah penuh. Hapus beberapa foto dulu."
+            }
+            (Self::MediaQuota, Lang::English) => {
+                "Your photo storage is full. Delete some photos first."
+            }
 
             (Self::Internal, Lang::Id) => "Ada yang salah di sisi kami. Coba lagi sebentar lagi.",
             (Self::Internal, Lang::English) => {

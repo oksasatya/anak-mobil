@@ -4,6 +4,7 @@ pub mod admin;
 pub mod auth;
 pub mod builds;
 pub mod catalog;
+pub mod media;
 pub mod parts;
 pub mod probe;
 pub mod profile;
@@ -57,6 +58,9 @@ pub fn router(state: AppState) -> Router {
         .route("/catalog/suggestions", post(catalog::suggest))
         .route("/parts", get(parts::search).post(parts::suggest))
         .route("/parts/{id}", get(parts::detail))
+        .route("/media", post(media::reserve))
+        .route("/media/{id}", get(media::view).delete(media::remove))
+        .route("/media/{id}/complete", post(media::complete))
         .route("/admin/users/{id}/vehicles", get(admin::vehicles))
         .route("/admin/users/{id}/role", patch(admin::set_role))
         // `/vehicles/order` is declared before `/vehicles/{id}` so the literal
