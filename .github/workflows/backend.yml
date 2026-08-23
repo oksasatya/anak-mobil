@@ -58,6 +58,27 @@ jobs:
     env:
       DATABASE_URL: postgres://postgres:anakmobil@127.0.0.1:5432/anakmobil
       REDIS_URL: redis://127.0.0.1:6379
+      # PLACEHOLDERS, NOT CREDENTIALS. This repository is public and carries no
+      # R2 secrets, by the owner's decision.
+      #
+      # They have to be present all the same: `Config::from_env()` reports every
+      # missing key and then refuses to build, and eleven integration suites
+      # construct a real `AppState` — so an absent key would fail suites that
+      # never touch object storage at all. `Objects::new` opens no socket, so
+      # values that could not possibly work are exactly right here.
+      #
+      # What this costs, stated rather than implied: `tests/media_objects.rs` is
+      # the one suite that DOES reach the bucket, so it is `#[ignore]`d and has
+      # no automated gate. It is verified by a local run against real R2, and
+      # `apps/api/CLAUDE.md` records that anyone changing `adapter/objects.rs`
+      # owes that run. Deliberately NOT closed by adding a MinIO service or a
+      # skip-if-absent path: the first is a second definition that drifts from
+      # production, and the second reports green having executed nothing.
+      CLOUDFLARE_R2_ENDPOINT: https://object-storage.invalid
+      CLOUDFLARE_R2_BUCKET: ci-has-no-bucket
+      CLOUDFLARE_R2_URL: https://cdn.invalid
+      CLOUDFLARE_R2_ACCESS_KEY_ID: ci-placeholder
+      CLOUDFLARE_R2_SECRET_ACCESS_KEY: ci-placeholder
 
     steps:
       - uses: actions/checkout@v5

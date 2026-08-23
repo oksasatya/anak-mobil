@@ -26,5 +26,6 @@
 //! transactional test database that exercises the real SQL.
 
 pub mod http;
+pub mod objects;
 pub mod postgres;
 pub mod redis;

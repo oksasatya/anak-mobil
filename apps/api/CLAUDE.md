@@ -194,6 +194,147 @@ is that a job is never lost: the lease expires and another worker takes it.
 gave up. There is no metrics service and no probe port: a listener beside a job loop
 answers `200` while the loop is deadlocked, whereas the oldest-pending age climbs.
 
+## Object storage has no automated gate, and that is the one thing to know about it
+
+`adapter/objects.rs` talks to a real Cloudflare R2 bucket. There is no MinIO and no local
+substitute — development, CI, and production all name the same bucket, so what passes
+locally is what runs.
+
+**`tests/media_objects.rs` is therefore `#[ignore]`d and CI does not run it.** This
+repository is public and carries no R2 credentials; the workflow sets the
+`CLOUDFLARE_R2_*` variables to placeholders that cannot connect, which is enough because
+`Objects::new` opens no socket and the other eleven suites never touch storage.
+
+**Anyone who changes `adapter/objects.rs` owes a local run:**
+
+```bash
+cargo test --test media_objects -- --ignored     # needs .env's real R2 keys
+```
+
+It is written down here rather than left implicit because a gap that is named is a gap
+somebody can close, while a silent one reads as passing. Two ways NOT to close it: adding
+MinIO back, which reintroduces a second definition that drifts from what production
+actually answers; and making the suite skip when its keys are absent, which is the
+report-green-having-executed-nothing failure this file already documents twice.
+
+What only a real run can answer, and why the suite is kept rather than deleted: a failed
+`x-amz-copy-source-if-match` arrives as `CopyObjectError::Unhandled` carrying
+`ErrorMetadata { code: Some("PreconditionFailed") }` and HTTP 412 — the typed enum has no
+such variant — so `classify` discriminates on the wire code, and nothing but a live
+request proves that mapping is right.
+
+**Every key this product writes begins `anakmobil/`, and the R2 lifecycle rule must target
+`anakmobil/staging/` — not `staging/`.** The bucket belongs to a different product; it is
+Dexova's, used because AnakMobil has no domain of its own yet. `KEY_ROOT` in
+`adapter/objects.rs` is what keeps the two from colliding, and it is what makes an eventual
+move a one-prefix copy.
+
+That prefix is load-bearing outside this repository. The lifecycle rule on `anakmobil/staging/`
+is the only thing that expires an abandoned upload's object, it lives in the Cloudflare console,
+and **nothing here can assert it** — not a test, not CI, not a type. Pointed at bare `staging/`
+it matches nothing of ours and abandoned objects accumulate forever in a bucket somebody pays
+for; worse, in a shared bucket it could match the *other* product's objects and delete them.
+If `KEY_ROOT` ever changes, that rule has to change with it, and so does every `variants` array
+already stored in `media`.
+
+**Reads are unsigned. The bucket is public, by the owner's decision.** There is no
+presigned GET anywhere in the codebase; `Objects::public_url` is the entire read path, and
+a signature that guarded nothing would read as a security control while being decoration.
+The exposure: anyone holding an object's URL can read it, with no revocation. Keys are
+UUID v7 (74 bits of randomness, so not enumerable) and a `staging/` object normally lives
+only until the worker deletes it. **Writes are still authorised** — `presign_put` is what
+keeps upload bytes out of this process and pins the `Content-Type`.
+
+**Because the bucket is public, `view` being owner-scoped is the only thing that makes
+the key's unguessability hold at all.** `GET /media/{id}` calls `find_owned`, never
+`find_unscoped`, so a URL only ever reaches the account that owns the row. Any future
+endpoint that hands a `media_id` or a variant URL to someone who is not its owner -- a
+public feed, a shared build page, AM-119's `vehicle_photos` -- silently converts that
+photo from "hard to guess" to "public and indexable", permanently, with no way to take it
+back. That is not a defect to fix here; it is the trade the owner made when the bucket
+went public (see the reversal block in the spec). It is written down so AM-119 makes that
+call on purpose instead of discovering it after a photo has already been shared past its
+owner.
+
+**Attaching media to something is a separate, guarded step, and the guard belongs to the
+attacher.** A feature attaches by posting a `media_id`, and its endpoint must refuse media
+that is not `ready` or whose `owner_user_id` is not the caller -- without that check, one
+account could attach another account's `media_id` to its own vehicle or build. There is no
+shared `attachable()` helper: a guard with no join table to guard cannot be tested, so the
+rule lives here rather than in a function nobody calls yet. `build_photos` already exists
+with an `object_key TEXT` column and no upload path; when that feature is finished it gains
+a `media_id` by expand-and-contract and retires `object_key`. `vehicle_photos` belongs to
+AM-119. Neither is built by this ticket, and neither should invent a second scheme.
+
+**Attachment is never polymorphic.** No `media(owner_type, owner_id)` -- a table like that
+cannot carry a real foreign key, so a deleted vehicle or build leaves its photos behind and
+nothing in the schema notices. Each feature brings its own join table instead.
+
+**An object in R2 is never left without a row that names it.** `media.variants` holds the
+only record of which keys were actually published, so a row that disappears takes the
+ability to find its files with it — and the design refuses to LIST the bucket, which is the
+only recovery left after that.
+
+Two things enforce it, and neither is a convention:
+
+- **`media.owner_user_id` is `ON DELETE RESTRICT`.** The database refuses to delete a user
+  while any of their media survives. Account deletion therefore cannot be one statement: it
+  must clear the media first — objects, then rows — and only then the user.
+  `an_account_with_media_cannot_be_deleted` in `tests/media_repo.rs` asserts the refusal by
+  SQLSTATE, not by message text. This column was `ON DELETE CASCADE` during AM-359 and the
+  cascade leaked silently: nothing failed, storage just grew.
+- **Nothing outside the cleanup sweep deletes a media row, and `DELETE /media/{id}` is no
+  exception.** The endpoint marks the row `deleted` and sets `pending_expires_at` to now,
+  handing it to the sweep; it touches R2 not at all. `media_sweep_idx` is partial on
+  `state <> 'ready'`, so a `deleted` row enters the sweep with no index change. A handler
+  that deleted objects inline would have no correct failure mode: two of three variants
+  gone and the third refused leaves `variants` describing files that no longer exist. It
+  also answers `204` on a second call, deliberately — `mark_deleted` guards on
+  `state <> 'deleted'`, so a retry is a no-op rather than a re-arm of the sweep clock, and
+  a delete that reported success only the first time would be a retry hazard for every
+  mobile client on a bad connection.
+
+The order is always objects first, row second. A row outliving its objects is a wasted row;
+an object outliving its row is unreachable forever.
+
+**`anakmobil media-cleanup` queues one sweep and exits — it does not sweep inline.**
+Shell access rather than an admin session, the same argument `grant-admin` and
+`queue-stats` make (see "The job queue" above): this is an operator's instruction about
+the platform, not a person's request about their own data. It enqueues a `media.cleanup`
+job rather than deleting anything itself, because object deletion is network I/O that
+fails transiently and the queue already owns retry, backoff, and dead-lettering. Its
+effect key is the constant `media.cleanup:all` — deliberately, even though there is only
+ever one sweep in flight — so a second call while one is still `queued` or `leased`
+prints `no change: a cleanup is already queued` rather than piling up a duplicate. There
+is no scheduler here: whatever cron or platform timer runs this in production runs it the
+way it would run any other command, on whatever interval it chooses.
+
+**It writes no audit row, and that asymmetry with `grant-admin` is correct rather than an
+omission.** `grant-admin` demands a reason from stdin and records who changed whose role,
+because it targets a person and the answer to "who did this to me" has to exist. The sweep
+targets nobody: it executes a fixed expiry policy over whatever happens to be due, so an
+actor field could only ever record "somebody ran the GC" — a row that looks like
+accountability and carries none. What a sweep actually needs is its own count and timing,
+which it logs. Do not "fix" this by adding an actor.
+
+**EXIF orientation is applied to the pixels before the re-encode, and it has to be.**
+Re-encoding is what strips the metadata — that is the whole point of this pipeline for the
+GPS — so a rotation that lives only in an EXIF flag is a rotation destroyed. `image`'s
+`ImageReader::decode` does not apply it and `DynamicImage::apply_orientation` must be
+called by hand, so `render` reads the flag off the decoder, bakes the rotation into the
+pixels, and takes `width`/`height` from the ORIENTED image rather than from the header.
+Skip it and a phone JPEG stored landscape-with-a-flag serves permanently sideways with its
+dimensions recorded swapped — AM-359 finding F30, which was invisible only because
+AM-270's mobile upload path bakes the rotation in before it uploads. `complete` accepts any
+JPEG that passes the sniff, and the backoffice is a planned surface that will not.
+
+**Variants are lossy WebP, and the numbers are the reason.** Measured on
+`packages/assets/img/hero.png` at 1600 px: JPEG q82 158,702 bytes · lossy WebP q80 52,744
+(−67%) · *lossless* WebP 1,289,462 (+712%). That last figure is why the `webp` crate is a
+dependency at all: `image`'s own WebP encoder is lossless-only, so encoding through it
+would have made storage seven times worse. `libwebp-sys` vendors libwebp and builds it
+with `cc`, so CI needs no system package.
+
 ## Authentication
 
 Sessions live in Redis and tokens are opaque, never JWTs. A signed JWT cannot be revoked, only waited out, so logout would not be an act.

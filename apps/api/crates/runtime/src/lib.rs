@@ -71,10 +71,22 @@ const GRANT_ADMIN: &str = "grant-admin";
 /// or a rate limit.
 const QUEUE_STATS: &str = "queue-stats";
 
+/// The third command that is not a process role.
+///
+/// Queues one sweep and exits. Shell access rather than an admin session, the same
+/// argument `grant-admin` and `queue-stats` make: this is an operator's instruction about
+/// the platform, not a person's request about their own data.
+///
+/// It enqueues rather than sweeping inline. Deleting objects is network I/O that fails
+/// transiently, and the queue already owns retry, backoff, and dead-lettering; doing it
+/// here would mean writing a second retry loop inside a command with no lease.
+const MEDIA_CLEANUP: &str = "media-cleanup";
+
 impl Role {
     const USAGE: &'static str = "usage: anakmobil <web|worker|migrate>\n       \
                                  anakmobil grant-admin <email>\n       \
-                                 anakmobil queue-stats";
+                                 anakmobil queue-stats\n       \
+                                 anakmobil media-cleanup";
 
     /// Read the role from the first command-line argument.
     ///
@@ -137,6 +149,12 @@ pub async fn run() -> anyhow::Result<()> {
         return run_queue_stats(&config).await;
     }
 
+    if command.as_deref() == Some(MEDIA_CLEANUP) {
+        let config = Config::from_env()?;
+        logging::init(config.app_env, &config.log_level)?;
+        return run_media_cleanup(&config).await;
+    }
+
     let role = Role::parse(command.as_deref()).map_err(anyhow::Error::msg)?;
 
     // Configuration is read before logging is installed, so its failures are
@@ -153,6 +171,9 @@ pub async fn run() -> anyhow::Result<()> {
         // so a boot line cannot put a password in a log aggregator.
         database = config.database_target(),
         redis = config.redis_target(),
+        // The bucket, because an operator whose photos are silently going to
+        // the wrong one has no other way to find out.
+        r2 = %config.r2_bucket,
         "starting"
     );
 
@@ -190,11 +211,16 @@ async fn run_web(config: &Config) -> anyhow::Result<()> {
     // construction. A Redis that is down at boot fails the process here.
     let redis = adapter::redis::connect(config.redis_url.expose()).await?;
 
+    // No I/O, so nothing to fail here and nothing to close on shutdown: the SDK
+    // connects on first use.
+    let objects = adapter::objects::Objects::new(config);
+
     let state = AppState {
         pool: pool.clone(),
         redis: redis.clone(),
         sessions: adapter::redis::session::SessionStore::new(redis.clone()),
         limiter: adapter::redis::rate_limit::RateLimiter::new(redis.clone()),
+        objects,
     };
     let router = adapter::http::router(state);
 
@@ -241,7 +267,23 @@ async fn run_web(config: &Config) -> anyhow::Result<()> {
 async fn run_worker(config: &Config) -> anyhow::Result<()> {
     let pool = adapter::postgres::connect(config.database_url.expose())?;
 
-    usecase::jobs::run(&pool, dispatch, shutdown::signal_received()).await;
+    // Built here rather than inside the handler so one client is shared across every
+    // job -- cloning it is a refcount bump, not a new connection.
+    let objects = adapter::objects::Objects::new(config);
+
+    // A closure that clones per call rather than borrowing. `run`'s `H: Fn(Job) -> Fut`
+    // has no lifetime relating the future to the closure, so a future that BORROWED
+    // these would not satisfy it; both clones are refcount bumps.
+    let handle = {
+        let pool = pool.clone();
+        move |job| {
+            let pool = pool.clone();
+            let objects = objects.clone();
+            async move { dispatch(&pool, &objects, job).await }
+        }
+    };
+
+    usecase::jobs::run(&pool, handle, shutdown::signal_received()).await;
 
     tracing::info!("shutdown signal received, in-flight job finished");
     // Bounded, mirroring `run_web`: the loop is designed to survive a database outage by
@@ -258,20 +300,61 @@ async fn run_worker(config: &Config) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// What a job asks this build to do.
+enum Work {
+    Process(uuid::Uuid),
+    Cleanup,
+}
+
+/// Read a job, without doing any of it.
+///
+/// Pure, and separated from [`dispatch`] for one reason: both failures it can produce
+/// are **permanent**, both are worth a test, and neither should need a database or an
+/// object store to assert. AM-358's ledger recorded that the unknown-kind classification
+/// had no automated pin at all until a review found it -- only a manual run caught it,
+/// and a manual step is not a gate.
+///
+/// The payload is read for one field and never logged. It carries a media id today and
+/// something private tomorrow.
+fn plan(job: &usecase::jobs::Job) -> Result<Work, usecase::jobs::JobFailure> {
+    match job.kind.as_str() {
+        usecase::media::MEDIA_PROCESS_KIND => job
+            .payload
+            .get("media_id")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|raw| raw.parse().ok())
+            .map(Work::Process)
+            .ok_or_else(|| {
+                usecase::jobs::JobFailure::Permanent(
+                    "the payload carries no readable media_id".to_owned(),
+                )
+            }),
+        usecase::media::MEDIA_CLEANUP_KIND => Ok(Work::Cleanup),
+        other => Err(usecase::jobs::JobFailure::Permanent(format!(
+            "unknown job kind `{other}`"
+        ))),
+    }
+}
+
 /// Every job kind this build knows how to run.
 ///
-/// None yet. `media.process` arrives with AM-359, and until it does an unknown kind is a
-/// **permanent** failure rather than a transient one: a build that does not know a kind
-/// will not learn it by waiting, and eight attempts to discover that would delay every
-/// other job for twenty minutes to reach the same dead-letter.
+/// Public so an integration test can drive the real routing rather than a copy of it.
 ///
-/// The job's kind is logged; its payload never is. A payload carries a media id today
-/// and something private tomorrow.
-async fn dispatch(job: usecase::jobs::Job) -> usecase::jobs::JobOutcome {
-    Err(usecase::jobs::JobFailure::Permanent(format!(
-        "unknown job kind `{}`",
-        job.kind
-    )))
+/// The job's kind is logged by the loop that calls this; its payload never is.
+///
+/// # Errors
+///
+/// Whatever the handler reports, or a permanent failure for a kind or payload this build
+/// cannot read.
+pub async fn dispatch(
+    pool: &sqlx::PgPool,
+    objects: &adapter::objects::Objects,
+    job: usecase::jobs::Job,
+) -> usecase::jobs::JobOutcome {
+    match plan(&job)? {
+        Work::Process(media_id) => usecase::media_worker::process(pool, objects, media_id).await,
+        Work::Cleanup => usecase::media_worker::cleanup(pool, objects).await,
+    }
 }
 
 /// Grant the first platform admin, when the platform has none.
@@ -333,6 +416,34 @@ async fn run_queue_stats(config: &Config) -> anyhow::Result<()> {
         None => println!("oldest pending job: none"),
     }
     println!("dead jobs: {}", stats.dead);
+
+    pool.close().await;
+    Ok(())
+}
+
+/// Queue one media cleanup sweep and exit.
+///
+/// A constant effect key means a second call while one is still queued or leased answers
+/// "already queued" rather than piling up -- the queue's partial unique index doing the
+/// work a lock would otherwise need to.
+async fn run_media_cleanup(config: &Config) -> anyhow::Result<()> {
+    let pool = adapter::postgres::connect(config.database_url.expose())?;
+    let mut conn = pool.acquire().await?;
+    let queued = adapter::postgres::job_repo::enqueue(
+        &mut conn,
+        &adapter::postgres::job_repo::NewJob {
+            kind: usecase::media::MEDIA_CLEANUP_KIND,
+            payload: &serde_json::json!({}),
+            effect_key: Some(usecase::media::CLEANUP_EFFECT_KEY),
+        },
+    )
+    .await?;
+    drop(conn);
+
+    match queued {
+        Some(id) => println!("queued: {id}"),
+        None => println!("no change: a cleanup is already queued"),
+    }
 
     pool.close().await;
     Ok(())
@@ -404,6 +515,7 @@ mod tests {
         assert!(err.contains("web|worker|migrate"));
         assert!(err.contains(GRANT_ADMIN));
         assert!(err.contains(QUEUE_STATS));
+        assert!(err.contains(MEDIA_CLEANUP));
     }
 
     #[test]
@@ -414,25 +526,70 @@ mod tests {
         assert!(err.contains("unknown role"));
     }
 
-    #[tokio::test]
-    async fn an_unknown_kind_dead_letters_rather_than_retrying() {
-        // AC3: an unknown kind must be Permanent, not Transient. Before this test,
-        // flipping the variant reddened nothing in the suite — the only thing that
-        // caught it was a manual `make be-worker` run, which happens once and never
-        // again. A Transient classification here would retry eight times over ~21
-        // minutes with every real job queued behind it waiting.
-        let job = usecase::jobs::Job {
+    #[test]
+    fn media_cleanup_is_not_a_process_role() {
+        // Same prohibition as `grant-admin` and `queue-stats`. `Role` is what the process
+        // IS; this queues one job and exits.
+        let err = Role::parse(Some(MEDIA_CLEANUP)).unwrap_err();
+        assert!(err.contains("unknown role"));
+    }
+
+    fn a_job(kind: &str, payload: serde_json::Value) -> usecase::jobs::Job {
+        usecase::jobs::Job {
             id: uuid::Uuid::now_v7(),
-            kind: "nope".to_owned(),
-            payload: serde_json::json!({}),
+            kind: kind.to_owned(),
+            payload,
             effect_key: None,
             attempts: 1,
             max_attempts: 8,
-        };
-        let outcome = dispatch(job).await;
-        assert!(
-            matches!(outcome, Err(usecase::jobs::JobFailure::Permanent(_))),
-            "an unknown job kind must dead-letter on the first attempt, not retry"
-        );
+        }
+    }
+
+    #[test]
+    fn an_unknown_kind_dead_letters_rather_than_retrying() {
+        // AC3 of AM-358, kept. A Transient classification here would retry eight times
+        // over ~21 minutes with every real job queued behind it waiting, to reach the same
+        // dead-letter. A build that does not know a kind will not learn it by waiting.
+        let planned = plan(&a_job("nope", serde_json::json!({})));
+        assert!(matches!(
+            planned,
+            Err(usecase::jobs::JobFailure::Permanent(_))
+        ));
+    }
+
+    #[test]
+    fn a_media_job_with_no_readable_id_dead_letters() {
+        // The payload is written by this server, so a malformed one means a deploy
+        // mismatch or a hand-inserted row -- neither of which a retry fixes.
+        for payload in [
+            serde_json::json!({}),
+            serde_json::json!({ "media_id": "not-a-uuid" }),
+            serde_json::json!({ "media_id": 7 }),
+        ] {
+            let planned = plan(&a_job(usecase::media::MEDIA_PROCESS_KIND, payload));
+            assert!(
+                matches!(planned, Err(usecase::jobs::JobFailure::Permanent(_))),
+                "an unreadable payload must not retry"
+            );
+        }
+    }
+
+    #[test]
+    fn both_media_kinds_are_routed() {
+        let id = uuid::Uuid::now_v7();
+        assert!(matches!(
+            plan(&a_job(
+                usecase::media::MEDIA_PROCESS_KIND,
+                serde_json::json!({ "media_id": id })
+            )),
+            Ok(Work::Process(found)) if found == id
+        ));
+        assert!(matches!(
+            plan(&a_job(
+                usecase::media::MEDIA_CLEANUP_KIND,
+                serde_json::json!({})
+            )),
+            Ok(Work::Cleanup)
+        ));
     }
 }

@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE media SET\n            state              = 'processing',\n            mime               = $2,\n            byte_size          = $3,\n            pending_expires_at = now() + ($4::double precision * interval '1 second')\n        WHERE id = $1 AND state = 'pending'\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Int8",
+        "Float8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "23e47cbeaccdd6313ef2e8cbeb50a05c8680892d1677a440f6ea3dfb9ab8db08"
+}

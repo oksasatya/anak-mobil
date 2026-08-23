@@ -43,6 +43,14 @@ impl<T> fmt::Display for Secret<T> {
     }
 }
 
+/// The region every request to R2 is signed for.
+///
+/// Always the literal `auto` — that is R2's own answer, not a placeholder.
+/// SigV4 requires *a* region string to exist; R2 does not care which, and
+/// there is exactly one valid value, so this is a constant rather than a
+/// configuration key.
+pub const R2_REGION: &str = "auto";
+
 /// Which environment the process believes it is running in.
 ///
 /// This drives log format and a handful of safety checks — production
@@ -74,6 +82,23 @@ pub struct Config {
     pub log_level: String,
     pub database_url: Secret<String>,
     pub redis_url: Secret<String>,
+    /// The S3-compatible endpoint of the Cloudflare R2 bucket.
+    ///
+    /// There is no companion region key, and that is not an omission: R2's
+    /// region is always the literal `auto`, so [`R2_REGION`] is a constant. A
+    /// key with one valid value would only lie about being tunable.
+    pub r2_endpoint: String,
+    pub r2_bucket: String,
+    /// The PUBLIC base URL objects are served from.
+    ///
+    /// The bucket is world-readable, by the owner's decision: a read needs no
+    /// signature, so there is no presigned GET anywhere in this codebase. The
+    /// exposure that buys: anyone holding an object's URL can read it. Object
+    /// keys are UUID v7 — 74 bits of randomness, so not enumerable — and a
+    /// `staging/` object normally exists only until the worker deletes it.
+    pub r2_public_url: String,
+    pub r2_access_key_id: Secret<String>,
+    pub r2_secret_access_key: Secret<String>,
 }
 
 /// Every problem found while reading the environment, not just the first.
@@ -191,6 +216,7 @@ fn check_shapes(
     bind_addr: &str,
     database_url: Option<&str>,
     redis_url: Option<&str>,
+    r2_endpoint: Option<&str>,
 ) {
     if !bind_addr.contains(':') {
         errors.push(format!(
@@ -213,6 +239,27 @@ fn check_shapes(
             errors.push(format!("`{key}` points at localhost in production"));
         }
     }
+
+    // Not folded into the loop above: the scheme is one of two rather than
+    // one, and production additionally insists on the encrypted one. A
+    // presigned URL carries its signature in the query string, so over plain
+    // HTTP that signature is a write capability anything on the path can read
+    // and replay until it expires.
+    if let Some(url) = r2_endpoint {
+        if !url.starts_with("http://") && !url.starts_with("https://") {
+            errors.push(format!(
+                "`CLOUDFLARE_R2_ENDPOINT` must start with http:// or https://, got `{url}`"
+            ));
+        } else if app_env == AppEnv::Production {
+            if !url.starts_with("https://") {
+                errors.push("`CLOUDFLARE_R2_ENDPOINT` must use https in production".to_owned());
+            }
+            if url.contains("localhost") || url.contains("127.0.0.1") {
+                errors
+                    .push("`CLOUDFLARE_R2_ENDPOINT` points at localhost in production".to_owned());
+            }
+        }
+    }
 }
 
 impl Config {
@@ -229,6 +276,18 @@ impl Config {
         let log_level = optional("LOG_LEVEL", "info");
         let database_url = required(&mut errors, "DATABASE_URL");
         let redis_url = required(&mut errors, "REDIS_URL");
+        // Cloudflare's own names, matching the keys already in the owner's
+        // .env. `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` are
+        // deliberately NOT read: they authenticate Cloudflare's management
+        // API, `aws-sdk-s3` needs only the access key and secret, and reading
+        // a credential nothing uses widens the blast radius for nothing.
+        // `CLOUDFLARE_R2_URL` IS read -- the bucket is public, so it is the base
+        // a client fetches an object from.
+        let r2_endpoint = required(&mut errors, "CLOUDFLARE_R2_ENDPOINT");
+        let r2_bucket = required(&mut errors, "CLOUDFLARE_R2_BUCKET");
+        let r2_public_url = required(&mut errors, "CLOUDFLARE_R2_URL");
+        let r2_access_key_id = required(&mut errors, "CLOUDFLARE_R2_ACCESS_KEY_ID");
+        let r2_secret_access_key = required(&mut errors, "CLOUDFLARE_R2_SECRET_ACCESS_KEY");
 
         check_shapes(
             &mut errors,
@@ -236,15 +295,38 @@ impl Config {
             &bind_addr,
             database_url.as_deref(),
             redis_url.as_deref(),
+            r2_endpoint.as_deref(),
         );
 
-        match (errors.is_empty(), database_url, redis_url) {
-            (true, Some(database_url), Some(redis_url)) => Ok(Self {
+        // `Option::zip` on the two credentials keeps this at six arms rather
+        // than seven: both are `None` for the same reason and neither is
+        // usable without the other.
+        match (
+            errors.is_empty(),
+            database_url,
+            redis_url,
+            r2_endpoint,
+            r2_bucket.zip(r2_public_url),
+            r2_access_key_id.zip(r2_secret_access_key),
+        ) {
+            (
+                true,
+                Some(database_url),
+                Some(redis_url),
+                Some(r2_endpoint),
+                Some((r2_bucket, r2_public_url)),
+                Some((r2_access_key_id, r2_secret_access_key)),
+            ) => Ok(Self {
                 app_env,
                 bind_addr,
                 log_level,
                 database_url: Secret::new(database_url),
                 redis_url: Secret::new(redis_url),
+                r2_endpoint,
+                r2_bucket,
+                r2_public_url,
+                r2_access_key_id: Secret::new(r2_access_key_id),
+                r2_secret_access_key: Secret::new(r2_secret_access_key),
             }),
             _ => Err(errors),
         }
@@ -270,8 +352,18 @@ mod tests {
             app_env: AppEnv::Development,
             bind_addr: "0.0.0.0:8080".to_owned(),
             log_level: "info".to_owned(),
-            database_url: Secret::new("postgres://localhost/anakmobil".to_owned()),
-            redis_url: Secret::new("redis://localhost:6379".to_owned()),
+            // Each secret carries its own marker so
+            // `secret_never_prints_its_value` can name what leaked. It used to
+            // look for the platform name, which stopped distinguishing a leak
+            // from a field that is meant to print the moment `r2_bucket`
+            // arrived carrying that name legitimately.
+            database_url: Secret::new("postgres://u:dbpassword@localhost/anakmobil".to_owned()),
+            redis_url: Secret::new("redis://:redispassword@localhost:6379".to_owned()),
+            r2_endpoint: "https://account.r2.cloudflarestorage.com".to_owned(),
+            r2_bucket: "anakmobil-media".to_owned(),
+            r2_public_url: "https://media.example.com".to_owned(),
+            r2_access_key_id: Secret::new("r2keyid".to_owned()),
+            r2_secret_access_key: Secret::new("r2secretkey".to_owned()),
         }
     }
 
@@ -280,7 +372,15 @@ mod tests {
         let secret = Secret::new("hunter2".to_owned());
         assert_eq!(format!("{secret:?}"), "Secret(<redacted>)");
         assert_eq!(format!("{secret}"), "<redacted>");
-        assert!(!format!("{:?}", base()).contains("anakmobil"));
+
+        // Every secret field, each by its own marker. `r2_bucket` and
+        // `r2_endpoint` are deliberately not in this list: an operator needs
+        // to see which bucket a process is writing to, and neither is a
+        // credential.
+        let rendered = format!("{:?}", base());
+        for marker in ["dbpassword", "redispassword", "r2keyid", "r2secretkey"] {
+            assert!(!rendered.contains(marker), "`{marker}` printed: {rendered}");
+        }
     }
 
     #[test]
@@ -301,18 +401,35 @@ mod tests {
         bind_addr: &str,
         database_url: Option<&str>,
         redis_url: Option<&str>,
+        r2_endpoint: Option<&str>,
     ) -> ConfigError {
         let mut errors = ConfigError::default();
-        check_shapes(&mut errors, app_env, bind_addr, database_url, redis_url);
+        check_shapes(
+            &mut errors,
+            app_env,
+            bind_addr,
+            database_url,
+            redis_url,
+            r2_endpoint,
+        );
         errors
     }
 
     const DB: &str = "postgres://localhost/anakmobil";
     const REDIS: &str = "redis://localhost:6379";
+    /// An R2 endpoint. There is no local variant any more — development and
+    /// CI both talk to the real bucket, so `https` is the only shape there is.
+    const R2: &str = "https://account.r2.cloudflarestorage.com";
 
     #[test]
     fn bind_addr_without_port_is_rejected() {
-        let errors = shapes(AppEnv::Development, "0.0.0.0", Some(DB), Some(REDIS));
+        let errors = shapes(
+            AppEnv::Development,
+            "0.0.0.0",
+            Some(DB),
+            Some(REDIS),
+            Some(R2),
+        );
         assert!(errors.to_string().contains("must include a port"));
     }
 
@@ -323,13 +440,20 @@ mod tests {
             "0.0.0.0:8080",
             Some("mysql://localhost/x"),
             Some(REDIS),
+            Some(R2),
         );
         assert!(errors.to_string().contains("must start with `postgres`"));
     }
 
     #[test]
     fn production_rejects_localhost() {
-        let errors = shapes(AppEnv::Production, "0.0.0.0:8080", Some(DB), Some(REDIS));
+        let errors = shapes(
+            AppEnv::Production,
+            "0.0.0.0:8080",
+            Some(DB),
+            Some(REDIS),
+            Some(R2),
+        );
         let rendered = errors.to_string();
         assert!(rendered.contains("DATABASE_URL"));
         assert!(rendered.contains("REDIS_URL"));
@@ -338,7 +462,13 @@ mod tests {
 
     #[test]
     fn development_allows_localhost() {
-        let errors = shapes(AppEnv::Development, "0.0.0.0:8080", Some(DB), Some(REDIS));
+        let errors = shapes(
+            AppEnv::Development,
+            "0.0.0.0:8080",
+            Some(DB),
+            Some(REDIS),
+            Some(R2),
+        );
         assert!(errors.is_empty());
     }
 
@@ -346,7 +476,13 @@ mod tests {
     fn a_missing_key_does_not_also_get_a_shape_complaint() {
         // `None` means the key was already reported as missing. Piling
         // "must start with postgres" on top of that is noise.
-        let errors = shapes(AppEnv::Development, "0.0.0.0:8080", None, Some(REDIS));
+        let errors = shapes(
+            AppEnv::Development,
+            "0.0.0.0:8080",
+            None,
+            Some(REDIS),
+            Some(R2),
+        );
         assert!(errors.is_empty());
     }
 
@@ -363,6 +499,7 @@ mod tests {
             "0.0.0.0",
             Some("mysql://x"),
             Some(REDIS),
+            Some(R2),
         );
 
         let rendered = errors.to_string();
@@ -370,6 +507,61 @@ mod tests {
         assert!(rendered.contains("APP_ENV"));
         assert!(rendered.contains("BIND_ADDR"));
         assert!(rendered.contains("DATABASE_URL"));
+    }
+
+    #[test]
+    fn an_r2_endpoint_without_a_scheme_is_rejected() {
+        let errors = shapes(
+            AppEnv::Development,
+            "0.0.0.0:8080",
+            Some(DB),
+            Some(REDIS),
+            Some("account.r2.cloudflarestorage.com"),
+        );
+        assert!(errors.to_string().contains("CLOUDFLARE_R2_ENDPOINT"));
+    }
+
+    #[test]
+    fn production_requires_https_for_object_storage() {
+        // A presigned URL carries its signature in the query string. Over plain
+        // HTTP that signature is readable by anything between the phone and R2,
+        // and it is a write capability for someone else's object until it
+        // expires.
+        let errors = shapes(
+            AppEnv::Production,
+            "0.0.0.0:8080",
+            Some("postgres://db:5432/x"),
+            Some("redis://cache:6379"),
+            Some("http://r2.example.com"),
+        );
+        assert!(errors.to_string().contains("must use https in production"));
+    }
+
+    #[test]
+    fn production_rejects_object_storage_on_localhost() {
+        let errors = shapes(
+            AppEnv::Production,
+            "0.0.0.0:8080",
+            Some("postgres://db:5432/x"),
+            Some("redis://cache:6379"),
+            Some("https://127.0.0.1:9000"),
+        );
+        assert!(errors.to_string().contains("points at localhost"));
+    }
+
+    #[test]
+    fn development_is_happy_with_the_real_bucket() {
+        // Development talks to the same R2 bucket production does — MinIO was
+        // removed. So the development case is simply the production endpoint
+        // without the production-only checks.
+        let errors = shapes(
+            AppEnv::Development,
+            "0.0.0.0:8080",
+            Some(DB),
+            Some(REDIS),
+            Some(R2),
+        );
+        assert!(errors.is_empty());
     }
 
     #[test]

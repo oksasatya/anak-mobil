@@ -19,10 +19,46 @@ workspace = true
 anakmobil-domain = { path = "../domain", version = "0.1.0" }
 anyhow = "1.0.104"
 argon2 = "0.5.3"
+# S3-compatible object storage: Cloudflare R2, and only R2 -- development, CI,
+# and production all talk to the same bucket, so what passes locally is what
+# runs. `behavior-version-latest` so a client can be built without naming a
+# BehaviorVersion at every construction site. `aws-config` is deliberately
+# absent -- it exists to discover credentials from IMDS, profiles, and SSO, and
+# this service has a fixed endpoint and a static key pair.
+#
+# `default-features = false` is NOT tidiness, and the plan for this ticket was
+# wrong to call the default set clean. Of the two TLS features in `default`,
+# `default-https-client` is the modern hyper-1.x path and `rustls` is the
+# LEGACY one: it enables `aws-smithy-runtime/tls-rustls` ->
+# `aws-smithy-http-client/legacy-rustls-ring` -> `hyper-014`, which pulls
+# hyper 0.14, h2 0.3, and rustls 0.21 alongside the modern stack. That second
+# stack carries four RUSTSEC advisories (RUSTSEC-2026-0258 in h2 0.3.27, and
+# 0098/0099/0104 in rustls-webpki 0.101.7) and no code path here uses it.
+# Dropping `rustls` and keeping `default-https-client` leaves `cargo audit`
+# clean with no functional difference.
+#
+# `sigv4a` is dropped for the same reason: it signs requests to multi-region
+# access points, which R2 does not have.
+aws-sdk-s3 = { version = "1.143.0", default-features = false, features = [
+    "behavior-version-latest",
+    "default-https-client",
+    "http-1x",
+    "rt-tokio",
+] }
 axum = "0.8.9"
 base64 = "0.23.1"
 dotenvy = "0.15.7"
 getrandom = "0.4.3"
+# Decoding and re-encoding. Re-encoding IS the EXIF strip -- the encoder writes
+# no metadata, so there is no separate strip step and no metadata library to
+# keep current.
+#
+# default-features = false because the default set pulls `avif` -> `ravif` ->
+# `rav1e`, an AV1 encoder, for a format this platform does not accept. Three
+# codecs, matching the allowlist in `anakmobil_domain::media::policy`. `rayon`
+# is off: the worker runs one job at a time, so a parallel codec contends with
+# the blocking pool for the same cores.
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 # `connection-manager` reconnects on its own; without it a dropped Redis
 # connection stays dropped and readiness never recovers.
 redis = { version = "1.5.0", features = ["tokio-comp", "connection-manager"] }
@@ -39,6 +75,18 @@ tokio = { version = "1.53.1", features = ["rt-multi-thread", "macros", "signal",
 tracing = "0.1.41"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 uuid = { version = "1.24.1", features = ["v7", "serde"] }
+# LOSSY WebP encoding, which `image` alone cannot do -- its WebP encoder is
+# lossless only (`image-0.25.10/src/codecs/webp/encoder.rs`: "Right now only
+# **lossless** encoding is supported"). That is not a stylistic gap: measured on
+# packages/assets/img/hero.png at 1600px, lossy WebP q80 is 52,744 bytes against
+# JPEG q82's 158,702 (-67%), while LOSSLESS WebP is 1,289,462 (+712%). Encoding
+# WebP through `image` would therefore have made storage seven times worse,
+# which is the opposite of the instruction.
+#
+# `features = ["image"]` gives `Encoder::from_image(&DynamicImage)`, so it
+# composes with the decode path directly. `libwebp-sys` vendors libwebp and
+# builds it through `cc`, so no system package and no apt step in CI.
+webp = { version = "0.3.1", features = ["image"] }
 
 [dev-dependencies]
 # `oneshot` drives a Router without binding a port, so the probe and envelope
@@ -49,4 +97,19 @@ http-body-util = "0.1.3"
 # which `tests/job_queue.rs` uses to serialise its own tests against a shared
 # queue — production code does not need it, so it stays dev-only.
 tokio = { version = "1.53.1", features = ["test-util", "sync"] }
+# TESTS ONLY. The server makes no outbound HTTP calls; this exists so an
+# integration test can PUT bytes at a presigned URL the way a phone would, and
+# GET one back from the public base. Using the SDK's own put_object instead
+# would leave the signed URL -- the actual subject of AC1 -- unexercised.
+#
+# `rustls-tls` and not the default set. This was `default-features = false` with
+# no TLS at all while the target was a local MinIO over plain HTTP; the moment
+# it became real R2, every test that used reqwest failed with
+# `ConnectError("invalid URL, scheme is not http")`. `rustls` rather than
+# `native-tls` matches what sqlx and aws-sdk-s3 already link, so no second TLS
+# stack enters the tree.
+#
+# The feature is `rustls`, NOT `rustls-tls` -- reqwest 0.13 renamed it, and 0.12's
+# name fails resolution outright rather than silently doing nothing.
+reqwest = { version = "0.13.4", default-features = false, features = ["rustls"] }
 tower = { version = "0.5.3", features = ["util"] }

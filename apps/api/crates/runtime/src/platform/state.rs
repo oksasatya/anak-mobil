@@ -13,6 +13,7 @@
 use redis::aio::ConnectionManager;
 use sqlx::PgPool;
 
+use crate::adapter::objects::Objects;
 use crate::adapter::redis::rate_limit::RateLimiter;
 use crate::adapter::redis::session::SessionStore;
 
@@ -24,4 +25,6 @@ pub struct AppState {
     pub redis: ConnectionManager,
     pub sessions: SessionStore,
     pub limiter: RateLimiter,
+    /// Object storage. Cloning is a refcount bump, like the pool.
+    pub objects: Objects,
 }

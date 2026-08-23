@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE media SET\n            state              = 'ready',\n            width              = $2,\n            height             = $3,\n            variants           = $4,\n            pending_expires_at = NULL,\n            processed_at       = now()\n        WHERE id = $1 AND state = 'processing'\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4",
+        "Int4",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5245a8d2897f4286afc298fcbf3927d384e2ac7d70e95339af503af0580edcb8"
+}

@@ -124,6 +124,12 @@ impl ApiError {
         Self::bare(ErrorCode::PartsDailyLimit)
     }
 
+    /// 429 for a storage allowance rather than a rate limiter.
+    #[must_use]
+    pub const fn media_quota() -> Self {
+        Self::bare(ErrorCode::MediaQuota)
+    }
+
     #[must_use]
     pub const fn service_unavailable() -> Self {
         Self::bare(ErrorCode::ServiceUnavailable)
@@ -171,7 +177,9 @@ pub const fn status_for(code: ErrorCode) -> StatusCode {
         ErrorCode::Unauthorized | ErrorCode::InvalidCredentials => StatusCode::UNAUTHORIZED,
         ErrorCode::Forbidden => StatusCode::FORBIDDEN,
         ErrorCode::Conflict => StatusCode::CONFLICT,
-        ErrorCode::TooManyRequests | ErrorCode::PartsDailyLimit => StatusCode::TOO_MANY_REQUESTS,
+        ErrorCode::TooManyRequests | ErrorCode::PartsDailyLimit | ErrorCode::MediaQuota => {
+            StatusCode::TOO_MANY_REQUESTS
+        }
         ErrorCode::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         ErrorCode::ServiceUnavailable => StatusCode::SERVICE_UNAVAILABLE,
     }
@@ -257,6 +265,7 @@ mod tests {
             (ErrorCode::Conflict, 409),
             (ErrorCode::TooManyRequests, 429),
             (ErrorCode::PartsDailyLimit, 429),
+            (ErrorCode::MediaQuota, 429),
             (ErrorCode::Internal, 500),
             (ErrorCode::ServiceUnavailable, 503),
         ];

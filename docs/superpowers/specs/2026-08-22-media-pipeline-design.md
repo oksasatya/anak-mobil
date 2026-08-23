@@ -78,6 +78,65 @@ relitigate them.
 
 ---
 
+## Reversed by the owner on 2026-08-22, during execution
+
+Three decisions in this document were overturned by the owner while AM-359 was being built.
+**The sections below still describe the original design in places; where they disagree with this
+block, this block wins.** They are recorded here rather than edited away, because the reasoning
+that produced the original answer is what makes the reversal legible.
+
+**1. Object storage is Cloudflare R2 read through a PUBLIC base URL. There are no presigned
+GETs.** §6 describes 5-minute signed reads chosen over an authorising relay. The owner chose a
+public bucket served through `CLOUDFLARE_R2_URL` instead, so `presign_get`, `presign_get_at`, and
+`PRESIGN_GET_TTL` do not exist. `presign_put` remains — writes are still authorised, and it is
+what pins the upload's `Content-Type`.
+
+The consequence, stated plainly because it cannot be undone once objects exist: **every object in
+the bucket is readable by anyone holding its URL.** The alternative was put to the owner with the
+EXIF argument attached — a raw `staging/` upload still carries its camera metadata, including the
+GPS coordinates of wherever the photo was taken, which for a car is usually the owner's home — and
+they chose public anyway. The exposure was then traced rather than left as a worry, and it is
+narrow: object keys are UUID v7, which carries 74 bits of randomness on top of the millisecond
+timestamp, so a key cannot be enumerated; and in the normal path a `staging/` object exists only
+for the seconds or minutes until the worker deletes it. The 24-hour window applies only to
+abandoned uploads, whose keys were never given to anyone but the uploader. One bucket, accepted
+knowingly.
+
+**2. Variants are LOSSY WebP at quality 80, not JPEG.** §7 and the plan both specified `.jpg`,
+and the reasoning was sound: `image` 0.25 can only write *lossless* WebP, which its own source
+admits "does not reach the full potential of lossless WebP for reducing file size". The owner
+asked for WebP specifically to keep storage small, so the format was measured rather than
+argued — three encodings of `packages/assets/img/hero.png` (1672×941):
+
+| Longest edge | JPEG q82 | WebP q80 (lossy) | WebP lossless |
+|---|---|---|---|
+| 1600 px | 158,702 | **52,744 (−66.8%)** | 1,289,462 (**+712.5%**) |
+| 800 px | 44,204 | **17,062 (−61.4%)** | 312,430 (+606.8%) |
+| 320 px | 9,376 | **3,964 (−57.7%)** | 49,054 (+423.2%) |
+
+So the owner's instinct was right by a wider margin than expected — lossy WebP is 60–67% smaller
+than JPEG — **and** the original JPEG decision was right for the dependency it had: encoding WebP
+through `image` would have grown storage by 712%, the exact opposite of the goal. Both facts
+matter, which is why the numbers stay in this document rather than being re-derived later.
+
+Delivering it needs one new dependency, `webp = { version = "0.3.1", features = ["image"] }`,
+which binds Google's libwebp. Verified on this machine before adopting: it builds `EXIT=0`, and
+`libwebp-sys` **vendors libwebp and compiles it through `cc`**, so no system package and no CI
+install step is required. Variant keys are therefore `media/{id}/{variant}.webp`, served as
+`image/webp`.
+
+**3. There is no MinIO, and the object-storage adapter has NO automated gate.** §12 describes
+MinIO for local development and CI. The owner removed it — *"hapus minio nya, gabutuh itu"* — and
+separately declined to put R2 credentials in this repository's CI, which is correct for a public
+repository. The honest consequence: `tests/media_objects.rs` cannot run in CI. It is kept and
+marked `#[ignore]`, runnable locally against real R2, and the gap is written into
+`apps/api/CLAUDE.md` so that anyone changing `objects.rs` knows they owe that run. Deleting the
+test would have lost the only check that can say what R2 actually returns for a failed
+`copy_source_if_match` — which this document calls the only reliable discriminator. **This is now
+the second-largest untested claim in the design, behind the `anakmobil/staging/` lifecycle rule.**
+
+---
+
 ## Design
 
 ### 1. Object layout
@@ -240,7 +299,7 @@ deletes `old − new`. AC3 is met by that cleanup contract, not by overwriting a
 
 ### 9. Cleaning up, and every state the pair can be left in
 
-The R2 lifecycle rule on `staging/` is a **safety net for objects**, not the source of truth. The
+The R2 lifecycle rule on `anakmobil/staging/` is a **safety net for objects**, not the source of truth. The
 database row is the source of truth, and a rule that only expires objects leaves an orphaned row on
 every abandoned path:
 

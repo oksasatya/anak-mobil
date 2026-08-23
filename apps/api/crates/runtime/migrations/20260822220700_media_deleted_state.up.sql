@@ -1,0 +1,15 @@
+-- A fourth terminal state: the owner removed the photo themselves.
+--
+-- Not `failed` -- `failed` means the worker could not process the image, and a person
+-- deleting their own photo is not a processing failure. A query counting failures would
+-- then count deletions, and nobody reading that number later would know.
+--
+-- `media_sweep_idx` is partial on `state <> 'ready'`, so a `deleted` row is picked up by
+-- the existing cleanup sweep with no index change. `media_expiry_matches_state` requires
+-- `pending_expires_at` to be non-null whenever `state <> 'ready'`, so every UPDATE that
+-- sets this value must also set that column in the same statement.
+--
+-- `ADD VALUE` cannot be used inside the transaction that adds it (PostgreSQL rule, still
+-- true on PG17), so this migration only adds the value -- nothing here references
+-- 'deleted' yet.
+ALTER TYPE media_state ADD VALUE 'deleted';
