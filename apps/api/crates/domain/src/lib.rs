@@ -31,4 +31,5 @@ pub mod build;
 pub mod garage;
 pub mod identity;
 pub mod knowledge;
+pub mod media;
 pub mod waitlist;
