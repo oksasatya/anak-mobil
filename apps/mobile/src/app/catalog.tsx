@@ -7,6 +7,12 @@ import { AmAvatar, AmBadge, AmCard, AmChip } from "@/components/display";
 import { AmButton, AmSelect, AmTextField } from "@/components/input";
 import { AmMaterial, useMaterialTextColor } from "@/components/material";
 import { AmEmptyState, AmErrorState, AmSkeleton, useToast } from "@/components/state";
+import type { Vehicle } from "@/features/garage/types";
+import { HomeActivity } from "@/features/home/HomeActivity";
+import { HomeSummary } from "@/features/home/HomeSummary";
+import { ServiceAlerts } from "@/features/home/ServiceAlerts";
+import type { ServiceRecord, VehicleSummary } from "@/features/home/types";
+import { VehicleHeroCard } from "@/features/home/VehicleHeroCard";
 import {
   numeric,
   useCapabilityControl,
@@ -22,6 +28,118 @@ const TRANSMISSIONS: readonly { value: Transmission; label: string }[] = [
   { value: "matic", label: "Automatic" },
   { value: "cvt", label: "CVT" },
   { value: "dct", label: "DCT" },
+];
+
+/**
+ * The Home screen's sections, with data on them.
+ *
+ * SAMPLE DATA, and it never leaves this screen. The product rule is that
+ * nothing is SEEDED — no invented figure reaches a real account or a real
+ * screenshot of one — and this is the other thing entirely: a component
+ * catalog rendering its components with something in them, alongside the
+ * chips and buttons that have had sample labels since AM-15. The Home screen
+ * itself renders server values or "—", and there is no path from this
+ * constant to it.
+ *
+ * It earns a section because the populated layouts CANNOT BE SEEN ANY OTHER
+ * WAY today: there is no form that records a service, so every live account
+ * shows the empty state, and the row alignment, the long-money column, and
+ * the overdue colouring would all ship unlooked-at. Delete the fixtures the
+ * day a service can be saved from the app.
+ */
+const SAMPLE_VEHICLE: Vehicle = {
+  id: "sample-vehicle",
+  variant_id: null,
+  brand_logo_domain: "honda.com",
+  name: "Honda Civic RS",
+  nickname: null,
+  year: 2023,
+  colour: "Hitam",
+  mileage_km: 19_850,
+  position: 0,
+};
+
+const SAMPLE_SUMMARY: VehicleSummary = {
+  service_count: 12,
+  total_cost: "18750000.00",
+  cost_last_year: "3250000.00",
+  last_service_date: "2026-05-10",
+  odometer_km: 19_850,
+  by_category: [],
+  reminders: [
+    {
+      category: "brakes",
+      due_on: "2026-08-02",
+      days_remaining: -21,
+      due_at_km: 20_000,
+      km_remaining: -150,
+      urgency: "overdue",
+    },
+    {
+      category: "engine_oil",
+      due_on: "2026-09-10",
+      days_remaining: 18,
+      due_at_km: 23_000,
+      km_remaining: 3150,
+      urgency: "soon",
+    },
+    {
+      category: "tune_up",
+      due_on: "2027-01-04",
+      days_remaining: 134,
+      due_at_km: 30_000,
+      km_remaining: 10_150,
+      urgency: "later",
+    },
+  ],
+};
+
+const SAMPLE_SERVICES: readonly ServiceRecord[] = [
+  {
+    id: "sample-1",
+    vehicle_id: "sample-vehicle",
+    service_date: "2026-05-18",
+    mileage_km: 17_700,
+    category: "engine_oil",
+    parts_replaced: ["Oli Mesin", "Filter Oli"],
+    garage_name: "Bengkel Jaya Motor",
+    cost: "650000.00",
+    notes: null,
+  },
+  {
+    id: "sample-2",
+    vehicle_id: "sample-vehicle",
+    service_date: "2026-05-02",
+    mileage_km: 17_100,
+    category: "suspension",
+    parts_replaced: ["Bridgestone Turanza"],
+    garage_name: null,
+    cost: "2450000.00",
+    notes: null,
+  },
+  {
+    id: "sample-3",
+    vehicle_id: "sample-vehicle",
+    service_date: "2026-04-30",
+    mileage_km: null,
+    category: "electrical",
+    parts_replaced: [],
+    garage_name: "Bengkel Listrik Sentosa",
+    // A null cost is a real state and must not render as "Rp 0".
+    cost: null,
+    notes: "Getaran saat kecepatan tinggi",
+  },
+  {
+    id: "sample-4",
+    vehicle_id: "sample-vehicle",
+    service_date: "2026-03-11",
+    mileage_km: 15_400,
+    category: "air_conditioning",
+    parts_replaced: ["Freon", "Filter Kabin", "Evaporator"],
+    garage_name: null,
+    cost: "1200000.00",
+    notes: null,
+  },
 ];
 
 function Section({
@@ -279,6 +397,28 @@ export default function Catalog() {
           <AmAvatar name="Oksa Satya" />
           <AmAvatar name="Budi" size={56} />
         </View>
+      </Section>
+
+      <Section title="Beranda — dengan data">
+        <View style={styles.row}>
+          <Text style={[theme.type.caption, { color: theme.color.textTertiary }]}>
+            Data contoh, hanya di layar ini
+          </Text>
+          <ServiceAlerts reminders={SAMPLE_SUMMARY.reminders} vehicleName={SAMPLE_VEHICLE.name} />
+        </View>
+        <VehicleHeroCard
+          vehicle={SAMPLE_VEHICLE}
+          summary={SAMPLE_SUMMARY}
+          onSwitch={() => toast({ message: "Ganti mobil aktif" })}
+        />
+        <HomeSummary summary={SAMPLE_SUMMARY} latestService={SAMPLE_SERVICES[0]} loading={false} />
+        <HomeActivity
+          records={SAMPLE_SERVICES}
+          loading={false}
+          error={null}
+          onRetry={() => toast({ message: "Mencoba lagi", tone: "info" })}
+          onSeeAll={() => toast({ message: "Lihat semua aktivitas" })}
+        />
       </Section>
 
       <Section title="Keadaan">
