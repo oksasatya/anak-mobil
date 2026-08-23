@@ -81,6 +81,28 @@ const config: ExpoConfig = {
       },
     ],
     "expo-secure-store",
+    [
+      "expo-image-picker",
+      {
+        // The first privacy text anybody in this product reads. It says what
+        // the photo is for and stops there — no reassurance the code does
+        // not deliver, since the bucket these photos land in is
+        // world-readable by a deliberate decision. iOS only: the plugin has
+        // no Android equivalent for this string — Android's own picker UI
+        // needs no permission rationale declared here.
+        photosPermission: "AnakMobil butuh akses galeri untuk mengunggah foto mobil kamu.",
+        // iOS Info.plist text. On Android, expo-image-picker's own manifest
+        // already declares android.permission.CAMERA unconditionally; this
+        // option only controls whether that permission gets blocked
+        // (`false`) — it carries no rationale string on that platform.
+        cameraPermission: "AnakMobil butuh akses kamera untuk memotret mobil kamu.",
+        // This is a photo picker, not a video recorder. Left at its default
+        // the plugin adds RECORD_AUDIO to the Android manifest and an
+        // NSMicrophoneUsageDescription string on iOS for a capability the
+        // app never uses — `false` blocks both.
+        microphonePermission: false,
+      },
+    ],
   ],
   experiments: {
     typedRoutes: true,
