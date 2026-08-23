@@ -129,6 +129,17 @@ export async function apiRequest<T>(path: string, init: RequestInit_ = {}): Prom
 
   if (!response.ok) throw toApiError(response.status, body);
 
+  // 204 has no body, so it has no envelope either, and the narrowing below
+  // would call a SUCCESSFUL delete a server fault. `NoContent` is the
+  // server's answer for every delete it has (`shared/response.rs`), so this
+  // is the contract rather than a special case: `DELETE /media/{id}`,
+  // `/vehicles/{id}`, and `/services/{id}` all land here.
+  //
+  // Found by Task 4's review. `discardMedia` was the first DELETE the mobile
+  // app has ever made, which is why nothing had hit this before — and it was
+  // typed `Promise<void>` while being unable to fulfil it.
+  if (response.status === 204) return undefined as T;
+
   const envelope = narrowEnvelope(body);
   if (envelope === null || envelope.data === undefined) {
     // A 2xx that is not our envelope. The taxonomy calls that a server fault,
