@@ -1,5 +1,6 @@
 import { contrastRatio } from "@anakmobil/tokens/derive";
 import { useState } from "react";
+import { Image } from "expo-image";
 import { ScrollView, StyleSheet, Switch, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -8,6 +9,11 @@ import { AmButton, AmSelect, AmTextField } from "@/components/input";
 import { AmMaterial, useMaterialTextColor } from "@/components/material";
 import { AmEmptyState, AmErrorState, AmSkeleton, useToast } from "@/components/state";
 import type { Vehicle } from "@/features/garage/types";
+import { AmPhotoErrors, type PhotoFailure } from "@/features/media/AmPhotoErrors";
+import { AmPhotoPicker } from "@/features/media/AmPhotoPicker";
+import { AmPhotoTile } from "@/features/media/AmPhotoTile";
+import type { UploadItem } from "@/features/media/machine";
+import { useMediaUpload } from "@/features/media/useMediaUpload";
 import { HomeActivity } from "@/features/home/HomeActivity";
 import { HomeSummary } from "@/features/home/HomeSummary";
 import { ServiceAlerts } from "@/features/home/ServiceAlerts";
@@ -141,6 +147,146 @@ const SAMPLE_SERVICES: readonly ServiceRecord[] = [
     notes: null,
   },
 ];
+
+/** How many photos this demo allows — the same cap a vehicle gallery will use. */
+const UPLOAD_MAX = 6;
+
+/**
+ * The variants the SERVER produced, fetched back over the network.
+ *
+ * Every tile above renders a local file — the re-encoded JPEG sitting in this
+ * device's cache — so a grid full of photos proves the picker works and says
+ * nothing about what R2 actually serves. This strip is the other half: it
+ * loads `md` by URL, which is the first and only moment anything verifies
+ * that the worker's WebP decodes in an `<Image>` on a real device. Every
+ * future consumer of `readyIds` depends on that and none of them would find
+ * out here.
+ *
+ * Takes URLs, NOT the items. This first took `readonly UploadItem[]` and read
+ * one field off it, which put a live presigned R2 write URL into a second
+ * component's props: `machine.ts` clears `reserved` on `uploaded` but not on
+ * `failed`, so an item that dies during the PUT carries that capability for
+ * the rest of the screen's life, into React DevTools and into anything that
+ * serialises props on a crash. `AmPhotoTile` and `AmPhotoErrors` both take
+ * structural projections for exactly this reason and say so; this was written
+ * a file away from both of them and did not. The URLs themselves are safe —
+ * `Objects::public_url` over a public bucket, no signature — so passing them
+ * is the whole fix.
+ */
+function ServedVariants({ urls }: { readonly urls: readonly string[] }) {
+  const theme = useTheme();
+
+  if (urls.length === 0) return null;
+
+  return (
+    <View style={{ gap: theme.space[2] }}>
+      <Text style={[theme.type.caption, { color: theme.color.textTertiary }]}>
+        Dari server (varian md)
+      </Text>
+      <View style={[styles.wrap, { gap: theme.space[3] }]}>
+        {urls.map((url) => (
+          <Image
+            key={url}
+            source={url}
+            style={[styles.served, { borderRadius: theme.radius.sm }]}
+            contentFit="cover"
+            accessibilityLabel="Foto dari server"
+          />
+        ))}
+      </View>
+    </View>
+  );
+}
+
+/**
+ * The shared uploader, wired to the REAL API.
+ *
+ * Unlike the "Beranda — dengan data" section below it, nothing here is a
+ * fixture: this picks a real photo, re-encodes it, checks it for location
+ * metadata, PUTs it to Cloudflare, and polls until the worker says `ready`.
+ * That section uses sample data because no live account can produce a service
+ * record; nothing stops this one being genuine, so it is.
+ *
+ * It is also the only place AM-298's definition of done can be checked. A
+ * photo carrying GPS EXIF must either upload clean or be refused by name —
+ * and the refusal is the interesting half, because a scanner that returned
+ * "clean" for everything would pass the happy path and fail nothing.
+ *
+ * This is the grid AM-119 will build for real. The three pieces it composes —
+ * tile, picker, and the failure list — are the whole of AM-297's "berperilaku
+ * identik": profile avatars and service invoices get the same behaviour by
+ * calling the same hook, laid out however their screen needs.
+ */
+function UploadDemo() {
+  const theme = useTheme();
+  const upload = useMediaUpload({ max: UPLOAD_MAX });
+
+  // Both components number from the SAME array in the SAME order, which is the
+  // contract their docblocks name — the tile takes `index` and adds one, this
+  // adds one here. Deriving them from two different arrays is how a list ends
+  // up calling a photo "Foto 2" while its tile says "Foto 3".
+  const failures: readonly PhotoFailure[] = upload.items
+    .map((item, at) => ({ item, number: at + 1 }))
+    .filter(({ item }) => item.status.step === "failed")
+    .map(({ item, number }) => ({
+      key: item.key,
+      number,
+      reason: item.status.step === "failed" ? item.status.reason : "",
+    }));
+
+  const full = upload.items.length >= UPLOAD_MAX;
+
+  return (
+    <View style={{ gap: theme.space[4] }}>
+      <Text style={[theme.type.caption, { color: theme.color.textTertiary }]}>
+        Unggahan sungguhan ke API — bukan data contoh.
+      </Text>
+
+      <View style={[styles.wrap, { gap: theme.space[3] }]}>
+        {upload.items.map((item, at) => (
+          <AmPhotoTile
+            key={item.key}
+            photoKey={item.key}
+            preparedUri={item.preparedUri}
+            sourceUri={item.sourceUri}
+            status={item.status}
+            index={at}
+            onRetry={upload.retry}
+            onRemove={upload.remove}
+          />
+        ))}
+        <AmPhotoPicker
+          onPick={(source) => void upload.add(source)}
+          disabled={full}
+          disabledReason={full ? `Sudah mencapai batas ${UPLOAD_MAX} foto.` : undefined}
+        />
+      </View>
+
+      <AmPhotoErrors failures={failures} />
+
+      <ServedVariants
+        urls={upload.items.flatMap((item) =>
+          item.status.step === "ready"
+            ? item.status.variants.filter((v) => v.name === "md").map((v) => v.url)
+            : [],
+        )}
+      />
+
+      {upload.permissionMessage === null ? null : (
+        <View style={{ gap: theme.space[2] }}>
+          <Text style={[theme.type.caption, { color: theme.color.semanticText.warning }]}>
+            {upload.permissionMessage}
+          </Text>
+          <AmButton label="Buka Pengaturan" variant="secondary" onPress={upload.openSettings} />
+        </View>
+      )}
+
+      <Text style={[theme.type.micro, { color: theme.color.textTertiary }]}>
+        {upload.busy ? "Sedang berjalan…" : `Siap dipasang: ${upload.readyIds.length}`}
+      </Text>
+    </View>
+  );
+}
 
 function Section({
   title,
@@ -399,6 +545,19 @@ export default function Catalog() {
         </View>
       </Section>
 
+      <Section title="Unggah foto">
+        {/*
+          __DEV__ ONLY, and that is not caution for its own sake. Every other
+          section on this screen renders fixtures; this one mints real media
+          rows against the signed-in account's MEDIA_PER_USER quota and PUTs
+          real photographs to Cloudflare. `/catalog` is a plain route with no
+          gate anywhere above it, so in a shipped build anyone who reached it
+          could spend their own quota on a component demo. Found by Task 9's
+          review.
+        */}
+        {__DEV__ ? <UploadDemo /> : null}
+      </Section>
+
       <Section title="Beranda — dengan data">
         <View style={styles.row}>
           <Text style={[theme.type.caption, { color: theme.color.textTertiary }]}>
@@ -457,4 +616,5 @@ export default function Catalog() {
 const styles = StyleSheet.create({
   row: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   wrap: { flexDirection: "row", flexWrap: "wrap" },
+  served: { width: 96, height: 96 },
 });
