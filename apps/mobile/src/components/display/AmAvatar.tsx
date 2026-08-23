@@ -43,6 +43,7 @@ export function AmAvatar({ name, uri, size = 40, style }: AmAvatarProps) {
     return (
       <Image
         source={{ uri }}
+        accessible
         accessibilityLabel={name}
         contentFit="cover"
         // RN's ImageStyle is `ViewStyle` minus a stricter `overflow` union;
