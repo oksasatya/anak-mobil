@@ -6912,6 +6912,62 @@ against shared state.
 **Nothing here changes a verdict.** Every gate that decided a task's status in this run was
 re-executed by the controller alone. The cost was time and two rounds of cleanup, not a wrong call.
 
+## Finishing — what shipped, and one more end-to-end proof
+
+**Ten commits, `b158120..3812bfa`, 65 files, 16,133 insertions.** PR #33 into `dev`.
+
+**Controller's final gates, run alone with nothing else in flight:**
+
+```
+make be-check       EXIT=0    483 passed, 0 failed, 25 ignored
+make be-sqlx-check  EXIT=0    116 entries
+make be-boundary    EXIT=0
+```
+
+**A third end-to-end proof, run against the deployed code with the owner's own test account** —
+not the agent runs, and not a test. The account was created through the real `/auth/register`
+rather than by SQL insert, so the password hash is genuine and it actually logs in:
+
+```
+PUT      HTTP 200
+complete HTTP 202
+worker   INFO media published media=01a02c0c-e0b5-71c3-a05c-378764b7c8b8 width=1672 height=941 variants=3
+
+lg     HTTP 200   52,744 bytes   RIFF … Web/P image, VP8 encoding, 1600x900
+md     HTTP 200   17,062 bytes   RIFF … Web/P image, VP8 encoding, 800x450
+thumb  HTTP 200    3,964 bytes   RIFF … Web/P image, VP8 encoding, 320x180
+```
+
+**The `lg` byte count is 52,744 — identical to the measurement taken before a line of this
+pipeline was written**, when the WebP-versus-JPEG decision was being made. So the deployed encoder
+produces byte-for-byte what the probe predicted, which is a stronger statement than "the tests
+pass": the number that justified adding a C dependency is the number the running system emits.
+
+**Left in place deliberately, for the owner's manual test tomorrow:** the account
+`oksa@anakmobil.test` and one `ready` media row with its three variants. That row is the same shape
+as F35's leak — a `ready` row the sweep will not collect — but it is intentional, it is named here,
+and `DELETE /media/{id}` is how it goes away, which is itself worth their testing.
+
+**`docs/manual-test-media.md`** carries the paste-ready sequence, the four things worth checking
+beyond "it worked" (portrait orientation, another account's media answering 404, a PDF renamed
+`.jpg`, and delete), and the debugging order when nothing publishes.
+
+**One change outside this ticket's scope, disclosed rather than buried.** Commit `3812bfa` adds
+sqlx force-non-null markers to three columns in `vehicle_repo.rs` and documents why. It is not
+AM-359 work — it was forced by working against a *populated* development database, where the
+planner rewrites `vehicles LEFT JOIN vehicle_variants` as a `Hash Right Join` and sqlx then marks
+every column of `v` nullable. The columns are `NOT NULL` in the schema and `v` is the FROM table, so
+the `!` states a fact rather than papering over one. It got its own commit so it can be reverted
+independently. **The controller initially told the user this commit was comment-only and that was
+wrong** — it changes query text; corrected on inspection.
+
+**Local servers stopped.** The API and worker started for the smoke test were shut down; `ps`
+confirms zero. The development database was left at one account and one media row, both named
+above, rather than at zero — because zero would have meant the owner starts tomorrow with nothing
+to look at.
+
+---
+
 ## Incident 2 — "a notification is not completion", three times
 
 A subagent's completion notification fires whenever it stops with no live background children of
