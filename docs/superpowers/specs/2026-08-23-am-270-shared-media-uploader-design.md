@@ -99,7 +99,8 @@ and its other half is *"ukuran unggahan turun jauh"* — a resize the client has
 halves land in the same `prepare` step.
 
 What this design adds is that the strip is **checked rather than assumed**, for the reason in §3
-below.
+below — and, per the correction in §3, **performed by the client itself** rather than assumed of the
+encoder, because the device check found the encoder does not fully do it.
 
 ---
 
@@ -121,7 +122,22 @@ apps/mobile/src/features/media/
   useMediaUpload.ts    wires effects onto the machine
   AmPhotoTile.tsx      preview, progress, retry, remove
   AmPhotoPicker.tsx    the "tambah" affordance → sheet Kamera / Galeri
+  AmPhotoErrors.tsx    why the failed photos failed, listed under the grid
 ```
+
+**A third primitive, added during execution, and the reason is worth keeping.** The tile
+originally carried the failure reason inside its 96 pt square. It did not fit: *"Foto ini masih
+membawa data lokasi. Coba foto lain."* truncated to *"…Coba foto"*, and one step up in the system
+text size clipped the retry control away entirely — a dead end nobody could read or act on, which
+`docs/design.md` §61 forbids by name. Deleting the reason fixed the clipping and **lost the
+information**: a person not using a screen reader saw an alert icon, a button, and no explanation,
+on precisely the failures where the explanation is the action and pressing retry fails identically.
+
+So the reason moved rather than went away (owner's decision, 2026-08-23). Below the grid it has the
+full screen width, wraps instead of truncating, and grows with the system text size because nothing
+clips it. It is **hidden from the screen reader**, because each tile's own label already reads
+"Foto 2, <reason>" — this list closes the gap for people who can see the screen, the tile closes it
+for people who cannot, and neither is a fallback for the other.
 
 **Pure and native never share a file, and that is a hard constraint rather than tidiness.** `bun
 test` cannot load a module that reaches a native one — `@/shared` alone pulls `expo-secure-store`
@@ -176,15 +192,36 @@ step of headroom at roughly 1.6× the bytes. Never upscale a smaller image.
 
 **Quality 0.8.** A 12 MP phone photo lands around 400–700 KB, far inside the 10 MiB limit.
 
-**Then verify the output carries no EXIF.** Expo's documentation does not promise that
-`expo-image-manipulator` strips metadata — checked against the SDK docs on 2026-08-23; the only
-`exif` option in the API surface is `ImagePicker`'s, which controls whether metadata is returned to
-JavaScript, not what is written to the file. Re-encoding drops EXIF in practice, and the parent
-design and `policy.rs` both rely on it, but "in practice" is not what AM-298's definition of done
-asks for.
+**Then strip what the re-encode leaves behind, and verify the result carries no EXIF.** Expo's
+documentation does not promise that `expo-image-manipulator` strips metadata — checked against the
+SDK docs on 2026-08-23; the only `exif` option in the API surface is `ImagePicker`'s, which controls
+whether metadata is returned to JavaScript, not what is written to the file. Re-encoding drops EXIF
+*mostly* in practice, and the parent design and `policy.rs` both rely on that, but "in practice" is
+not what AM-298's definition of done asks for — and the device check that closed this ticket proved
+"mostly" is the operative word.
 
-So after manipulation, read the head of the produced file and assert there is no `APP1`/`Exif`
-segment. If one is present the item fails with a clear reason and nothing is uploaded.
+**Correction (2026-08-23, from the device check, finding 52): re-encoding does not drop everything.**
+A real geotagged 4032×3024 JPEG through the real picker was refused forever — the manipulator's own
+output still carried a small EXIF block (tags 296/34665/274/282/283: resolution unit, Exif offset,
+**orientation**, X/Y resolution) and an empty Photoshop IRB, even though GPS itself was gone
+(confirmed via Pillow: `GPS IFD: (none)`). `scanJpegHead` was never wrong to report it — an allowlist
+that reports on the segment, not the payload, is what §3 already specified, and it did its job. What
+was missing was anything that *removed* what the scan found, so a photo from this encoder could never
+pass. The measured `Orientation` value was `1`, meaning the manipulator bakes rotation into the
+pixels, so dropping the EXIF block loses no rotation.
+
+The fix is not to loosen the scanner — parsing into `APP1` for a GPS IFD goes back to trusting
+whatever the library happens to write, and GPS is not the only container that can carry a location.
+Instead, `apps/mobile/src/features/media/strip.ts` walks the same marker chain as `scanJpegHead` and
+removes exactly the segments the scan reports (`APP1`, `APP11`, `APP13`), copying everything else —
+including the scan data past `SOS` — through untouched. `prepareForUpload` now runs this after
+`saveAsync` and before the scan: read the produced file's bytes, strip, write the result back to the
+same file, then scan. The invariant "no metadata segments" becomes true by construction instead of
+assumed of the encoder, and the scan verifies the client's own work rather than a promise the encoder
+never made.
+
+So after manipulation and the strip, read the head of the produced file and assert there is no
+`APP1`/`Exif` segment. If one is present the item fails with a clear reason and nothing is uploaded.
 
 Concretely, because this function carries the acceptance criterion and a vague description of it is
 how it ends up checking the wrong bytes: walk the JPEG marker segments from `SOI` (`FFD8`), each
