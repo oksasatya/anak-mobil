@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE media SET\n            state              = 'failed',\n            pending_expires_at = now() + ($2::double precision * interval '1 second'),\n            processed_at       = now()\n        WHERE id = $1 AND state <> 'ready'\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Float8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a7e9f64eb7c492c4ca28d6a695f404226b2a678746fff2f629940a8847bee6fb"
+}

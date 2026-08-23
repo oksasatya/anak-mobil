@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE media SET\n            state              = 'deleted',\n            pending_expires_at = now()\n        WHERE id = $1 AND owner_user_id = $2 AND state <> 'deleted'\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e34ea867aa039473ea97103df414f6c268ec9c4db64bc43ff2f7fb11635f8dbd"
+}
