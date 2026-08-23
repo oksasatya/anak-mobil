@@ -1,0 +1,12 @@
+-- PostgreSQL cannot drop a value from an enum -- there is no `ALTER TYPE ... DROP VALUE`.
+-- The standard workaround is to recreate the type without the value (rename the old type,
+-- create the new one, rewrite every column and the `media_expiry_matches_state`/
+-- `media_sweep_idx` objects that reference it, drop the old type), which is real work for
+-- a value that, once used, cannot safely be recreated-away anyway: any row already sitting
+-- in `deleted` would have nowhere to go without a data decision this migration cannot make
+-- for the caller.
+--
+-- So this down migration is honest rather than cosmetic: it does nothing, and the value
+-- stays. Reversing Task 9 all the way means recreating `media_state` by hand, choosing
+-- what happens to any row already `deleted`, and updating `media_repo`/`media.rs` to match
+-- -- a decision for whoever is reverting, not a DROP this file can perform safely.
